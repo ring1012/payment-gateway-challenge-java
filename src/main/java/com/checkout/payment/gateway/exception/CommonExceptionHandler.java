@@ -56,10 +56,75 @@ public class CommonExceptionHandler {
       MethodArgumentNotValidException ex) {
     String message = ex.getBindingResult().getFieldErrors().stream()
         .findFirst()
-        .map(error -> error.getDefaultMessage())
-        .orElse("invalid payment request");
+        .map(this::toFieldMessage)
+        .orElseGet(() -> ex.getBindingResult().getGlobalErrors().stream()
+            .findFirst()
+            .map(error -> error.getDefaultMessage())
+            .orElse("Invalid payment request"));
     LOG.debug("Invalid payment request: {}", message);
     return new ResponseEntity<>(new ErrorResponse(message), HttpStatus.BAD_REQUEST);
+  }
+
+  private String toFieldMessage(org.springframework.validation.FieldError error) {
+    return toApiFieldName(error.getField()) + ": " + resolveMessage(error);
+  }
+
+  private String resolveMessage(org.springframework.validation.FieldError error) {
+    String code = error.getCode();
+    if ("NotNull".equals(code)) {
+      return "must not be null";
+    }
+    if ("NotBlank".equals(code)) {
+      return "must not be blank";
+    }
+    if ("Min".equals(code)) {
+      Object limit = getArgument(error, "value");
+      return limit != null ? "must be at least " + limit : "must be above the minimum";
+    }
+    if ("Max".equals(code)) {
+      Object limit = getArgument(error, "value");
+      return limit != null ? "must be at most " + limit : "must be below the maximum";
+    }
+    if ("Pattern".equals(code)) {
+      return "must match the required format";
+    }
+    if ("Size".equals(code)) {
+      return "has invalid size";
+    }
+    String defaultMessage = error.getDefaultMessage();
+    if (defaultMessage == null || defaultMessage.isBlank()) {
+      return "is invalid";
+    }
+    return defaultMessage;
+  }
+
+  private Object getArgument(org.springframework.validation.FieldError error, String name) {
+    try {
+      for (Object arg : error.getArguments()) {
+        if (arg instanceof java.util.Map<?, ?> map && map.containsKey(name)) {
+          return map.get(name);
+        }
+      }
+    } catch (Exception ignored) {
+      // Fall back to a generic message when argument structure is unexpected.
+    }
+    return null;
+  }
+
+  private String toApiFieldName(String field) {
+    if (field == null || field.isEmpty()) {
+      return "field";
+    }
+    StringBuilder result = new StringBuilder();
+    for (int i = 0; i < field.length(); i++) {
+      char c = field.charAt(i);
+      if (Character.isUpperCase(c)) {
+        result.append('_').append(Character.toLowerCase(c));
+      } else {
+        result.append(c);
+      }
+    }
+    return result.toString();
   }
 
   /**

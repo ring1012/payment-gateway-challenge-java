@@ -82,7 +82,19 @@ services:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: admin
       GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SERVER_PROTOCOL: "http"
+      GF_SERVER_DOMAIN: "xog.air1.pp.ua"
+      GF_SERVER_ENFORCE_DOMAIN: "false"
+      GF_SERVER_ROOT_URL: "https://xog.air1.pp.ua/"
+
+      GF_SECURITY_ALLOW_EMBEDDING: "true"
+      GF_SECURITY_COOKIE_SAMESITE: "disabled"
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_SECURITY_CSRF_ADDITIONAL_HEADERS: "X-Forwarded-Host"
+      GF_SECURITY_CSRF_TRUSTED_ORIGINS: "xog.air1.pp.ua"
+      GF_LIVE_ALLOWED_ORIGINS: "*"
     volumes:
+      - ./monitoring/grafana/grafana.ini:/etc/grafana/grafana.ini:ro
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
