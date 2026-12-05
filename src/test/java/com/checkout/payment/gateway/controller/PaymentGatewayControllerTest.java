@@ -1,5 +1,6 @@
 package com.checkout.payment.gateway.controller;
 
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -14,6 +15,7 @@ import com.checkout.payment.gateway.model.PostPaymentRequest;
 import com.checkout.payment.gateway.model.PostPaymentResponse;
 import com.checkout.payment.gateway.repository.PaymentsRepository;
 import com.checkout.payment.gateway.service.BankSimulatorClient;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.YearMonth;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -46,6 +48,9 @@ class PaymentGatewayControllerTest {
 
   @Autowired
   private ObjectMapper objectMapper;
+
+  @Autowired
+  private MeterRegistry meterRegistry;
 
   /**
    * Verifies that an existing payment is returned by its identifier.
@@ -178,6 +183,9 @@ class PaymentGatewayControllerTest {
         .andExpect(jsonPath("$.message").isNotEmpty());
 
     verifyNoInteractions(bankSimulatorClient);
+    assertNotNull(meterRegistry.find("payment.api.requests")
+        .tags("method", "POST", "path", "/payment", "status", "400", "outcome", "error")
+        .counter());
   }
 
   /**

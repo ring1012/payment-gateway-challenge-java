@@ -19,10 +19,10 @@ All metrics include the common tag `application=payment-gateway`.
 
 ### API endpoint metrics (controller)
 
-`PaymentGatewayController` records per-endpoint HTTP metrics for both APIs:
+`PaymentApiMetricsFilter` records per-endpoint HTTP metrics for both APIs:
 
-- `payment.api.requests` (counter): request count.
-- `payment.api.request.duration` (timer): request latency.
+- `payment.api.requests` (counter): request count, recorded for all API responses including validation and parsing failures.
+- `payment.api.request.duration` (timer): request latency, recorded for all API responses including validation and parsing failures.
 
 Tags: `method` (`POST`/`GET`), `path` (`/payment`, `/payment/{id}`), `status` (`200/201/400/404/502/500`), `outcome` (`success`/`error`).
 
@@ -69,7 +69,9 @@ Prometheus is configured by `monitoring/prometheus.yml` to scrape `payment-gatew
 
 Grafana is provisioned automatically from `monitoring/grafana/provisioning/` with:
 - a Prometheus datasource (`http://prometheus:9090`)
-- a "Payment Gateway" dashboard (`monitoring/grafana/dashboards/payment-gateway.json`) showing outcome rate/total, p95 latency, and JVM heap.
+- a "Payment Gateway" dashboard (`monitoring/grafana/dashboards/payment-gateway.json`) showing API request rate/total, p95 latency, payment outcomes, process/system CPU usage, and JVM heap usage.
+
+The CPU and memory panels show metrics for the gateway JVM. Host-wide or per-container resource dashboards require a node or container exporter, which is not part of this Compose stack.
 
 ## Useful Prometheus queries
 
