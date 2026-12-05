@@ -1,0 +1,95 @@
+# Observability
+
+This service uses Spring Boot Actuator + Micrometer for runtime observability.
+
+## What is exposed
+
+The application exposes these actuator endpoints (configured in `src/main/resources/application.properties`):
+
+- `GET /actuator/health` - liveness/readiness-style health status (includes probe support).
+- `GET /actuator/info` - application info.
+- `GET /actuator/metrics` - Micrometer metrics index.
+- `GET /actuator/prometheus` - Prometheus scrape endpoint.
+
+`management.endpoint.health.show-details=never` is set to avoid leaking internal details.
+
+## Application metrics
+
+All metrics include the common tag `application=payment-gateway`.
+
+### API endpoint metrics (controller)
+
+`PaymentGatewayController` records per-endpoint HTTP metrics for both APIs:
+
+- `payment.api.requests` (counter): request count.
+- `payment.api.request.duration` (timer): request latency.
+
+Tags: `method` (`POST`/`GET`), `path` (`/payment`, `/payment/{id}`), `status` (`200/201/400/404/502/500`), `outcome` (`success`/`error`).
+
+### Payment processing metrics (service)
+
+`PaymentGatewayService` records domain-level metrics around payment processing:
+
+- `payment.process.duration` (timer): time spent handling payment processing logic.
+- `payment.process.outcome` (counter, tagged by `outcome`):
+  - `authorized` - bank approved the payment
+  - `declined` - bank declined the payment
+  - `rejected` - request failed business validation (not sent to bank)
+  - `error` - unexpected/bank/infrastructure error during processing
+
+## Logs
+
+The service uses SLF4J (`LoggerFactory`) with structured, contextual messages:
+
+- Controller/service logs include payment id and status on successful processing.
+- Validation failures are logged at debug level with the reason.
+- Bank simulator connectivity/timeouts are logged as warnings.
+- Sensitive data is **not logged**: full card number and CVV are never written to logs or stored; only last 4 digits are persisted/returned.
+
+Recommended production practice (next step): emit JSON logs (e.g. Logback encoder) and ship to a log aggregator (ELK/Loki) with correlation/request IDs.
+
+## Running Prometheus + Grafana locally (Docker)
+
+A minimal Prometheus + Grafana setup is included (separate containers, same Docker Compose stack/network).
+
+1. Start the stack:
+
+```bash
+cd payment-gateway-challenge-java
+docker compose up -d --build
+```
+
+2. Open:
+- Gateway: http://localhost:9090
+- Gateway metrics endpoint: http://localhost:9090/actuator/prometheus
+- Prometheus UI: http://localhost:9191
+- Grafana: http://localhost:3000 (default login `admin` / `admin`)
+
+Prometheus is configured by `monitoring/prometheus.yml` to scrape `payment-gateway:9090/actuator/prometheus`.
+
+Grafana is provisioned automatically from `monitoring/grafana/provisioning/` with:
+- a Prometheus datasource (`http://prometheus:9090`)
+- a "Payment Gateway" dashboard (`monitoring/grafana/dashboards/payment-gateway.json`) showing outcome rate/total, p95 latency, and JVM heap.
+
+## Useful Prometheus queries
+
+```promql
+# API request rate by endpoint/status
+sum(rate(payment_api_requests_total[5m])) by (method, path, status)
+
+# API p95 latency by endpoint
+histogram_quantile(0.95, sum(rate(payment_api_request_duration_seconds_bucket[5m])) by (le, method, path))
+
+# Payment processing outcome rate (business result)
+sum(rate(payment_process_outcome_total[5m])) by (outcome)
+
+# JVM memory (example)
+jvm_memory_used_bytes{application="payment-gateway"}
+```
+
+## Production notes / next steps
+
+- Add tracing (OpenTelemetry + Micrometer Tracing) to propagate request/trace IDs across gateway -> bank.
+- Secure actuator endpoints (separate management port, auth, or network policy); keep Prometheus scrape on an internal network.
+- Add SLO-based alerts (error rate, bank timeout rate, latency p95/p99, DB health).
+- Extend the Grafana dashboard (or add alert rules) for bank timeout rate, DB pool saturation, and SLO alerts.

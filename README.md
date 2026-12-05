@@ -1,58 +1,55 @@
-# Instructions for candidates
+# Payment Gateway (Java)
 
-This is the Java version of the Payment Gateway challenge. If you haven't already read this [README.md](https://github.com/cko-recruitment/) on the details of this exercise, please do so now.
+Spring Boot implementation of the Payment Gateway challenge. It validates merchant payment requests, calls the acquiring bank simulator, stores the result, and returns a masked payment response (only the last 4 card digits).
 
-## Requirements
-- JDK 17
-- Docker
+## Documentation (interview competencies)
 
-## Template structure
+The README is the entry point; detailed notes are split by competency:
 
-src/ - A skeleton SpringBoot Application
+| Competency | Doc |
+|---|---|
+| API Design | [`docs/api-design.md`](docs/api-design.md) |
+| Code Design | [`docs/code-design.md`](docs/code-design.md) |
+| Testing Mindset | [`docs/testing.md`](docs/testing.md) |
+| Packaging / Hosting | [`docs/packaging-and-hosting.md`](docs/packaging-and-hosting.md) |
+| Observability | [`docs/observability.md`](docs/observability.md) |
+| Technical Documentation | This README + `docs/*` + OpenAPI spec (`src/main/resources/openapi/*.yaml`) |
 
-test/ - Some simple JUnit tests
+## Quick start
 
-imposters/ - contains the bank simulator configuration. Don't change this
-
-.editorconfig - don't change this. It ensures a consistent set of rules for submissions when reformatting code
-
-docker-compose.yml - configures the bank simulator
-
-
-## API Documentation
-The API contract is defined in `src/main/resources/openapi/payment-gateway.yaml`. That file is the
-only source of truth for paths, request/response schemas, validation rules and examples.
-
-It is kept under `openapi/` rather than `static/` because it exists to generate models and
-documentation, not to serve general web assets. `ApplicationConfiguration` exposes that folder under
-`/openapi/**`, which is what Swagger UI loads.
-
-The merchant API models (`PostPaymentRequest`, `PostPaymentResponse`, `ErrorResponse`,
-`PaymentStatus`) are generated from that file by the OpenAPI Generator Gradle plugin into
-`build/generated/openapi` and added to the main source set.
-
-The bank simulator contract is kept separately in
-`src/main/resources/openapi/bank-simulator.yaml`. Its models (`BankPaymentRequest`,
-`BankPaymentResponse`, `BankErrorResponse`) are generated into
-`com.checkout.payment.gateway.bank.model` under `build/generated/openapi-bank`. They are not
-hand-written POJOs.
-
-`compileJava` depends on both generator tasks, so a normal build regenerates everything:
+Requirements: JDK 17, Docker.
 
 ```bash
-./gradlew openApiGenerate       # merchant API models
-./gradlew openApiGenerateBank   # bank simulator models
-./gradlew test                  # generation + compilation + tests
+# run tests (no external DB/bank needed; uses H2)
+./gradlew test
+
+# start local dependencies + gateway + Prometheus
+docker compose up -d --build
 ```
 
-Do not edit the generated classes by hand; change the corresponding YAML and rebuild.
+Services (Docker/production profile):
+- Gateway: http://localhost:9090
+- Swagger UI: http://localhost:9090/swagger-ui/index.html
+- OpenAPI: http://localhost:9090/openapi/payment-gateway.yaml
+- Prometheus: http://localhost:9191 (scrapes `/actuator/prometheus`)
+- Grafana: http://localhost:3000 (admin/admin, pre-provisioned Prometheus datasource + dashboard)
+- Bank simulator: http://localhost:8080 (Mountebank admin http://localhost:2525)
 
-Swagger UI is configured to load that file directly and is available at:
-**http://localhost:8090/swagger-ui/index.html**
+For local dev against Docker Postgres/bank simulator:
 
-The raw contract is served at **http://localhost:8090/openapi/payment-gateway.yaml**.
+```bash
+docker compose up -d postgres bank_simulator
+./gradlew bootRun   # dev profile, http://127.0.0.1:8090
+```
 
-**Feel free to change the structure of the solution, use a different library etc.**
+## API (summary)
+
+The contract is defined in `src/main/resources/openapi/payment-gateway.yaml` (source of truth). Models are generated at build time.
+
+- `POST /payment` - validate + authorize + store a payment. Returns `201` with `Authorized`/`Declined`; `400` for invalid input; `502` when the bank simulator is unavailable/times out.
+- `GET /payment/{id}` - retrieve a stored payment. Returns `200`, `400` for invalid UUID, `404` when not found.
+
+See [`docs/api-design.md`](docs/api-design.md) for the full design rationale.
 
 ## Local development
 
@@ -87,8 +84,13 @@ Compose creates the `payment` database from `POSTGRES_DB` and the `payment_dev` 
 `src/main/resources/db/init-dev-database.sql` (only on first initialization). The user is
 `payment` / `payment`.
 
-The PostgreSQL data directory is backed by the named volume `postgres-data`, so data survives
-container recreation. Port `5432` is published so the dev profile can connect from the host.
+The PostgreSQL data directory is **bind-mounted from the host** at `./data/postgres`, so the
+database files are ordinary files on the host and survive `docker compose down`. Set
+`POSTGRES_DATA_DIR=/absolute/path` to use another directory. The directory is ignored by git and
+by the Docker build context. The PostgreSQL entrypoint fixes its ownership on first start; while
+the container runs, the files are owned by the container's `postgres` user (uid 70), so inspect
+them with `docker compose exec postgres ...` or `sudo` rather than editing them in place.
+Port `5432` is published so the dev profile can connect from the host.
 
 Tests use an in-memory H2 database so they do not need PostgreSQL.
 
@@ -103,22 +105,28 @@ java -Dspring.profiles.active=production -jar /app/app.jar
 So the container always uses `application-production.properties`: PostgreSQL at
 `postgres:5432/payment`, port `9090`, listening on `0.0.0.0`.
 
+Use the deployment script to build the current working tree and publish it to Docker:
+
 ```bash
-docker compose up -d --build
+./deploy.sh
 ```
+
+It runs `docker compose build` for the gateway, starts/updates the whole stack, waits for the
+gateway to answer, and prints the URLs. Other commands:
+
+```bash
+./deploy.sh logs      # follow the gateway logs
+./deploy.sh status    # show the Compose stack status
+./deploy.sh restart   # recreate the gateway from the current image
+./deploy.sh down      # remove containers and network, keep ./data/postgres
+```
+
+`docker compose up -d --build` still works if you prefer raw Compose.
 
 The app is published on `http://<host>:9090`. Compose also starts the bank simulator and sets
 `BANK_URL=http://bank_simulator:8080/payments`; the property default remains
 `http://localhost:8080/payments`, the same host used in dev. The gateway waits for PostgreSQL to
 pass its health check before starting.
-
-Useful commands:
-
-```bash
-docker compose logs -f payment-gateway
-docker compose down
-docker compose down -v   # also delete the PostgreSQL volume
-```
 
 The schema is initialized from `src/main/resources/db/schema.sql` on every start with
 `CREATE TABLE IF NOT EXISTS`. Use a migration tool such as Flyway or Liquibase for later schema

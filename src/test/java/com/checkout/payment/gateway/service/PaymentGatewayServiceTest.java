@@ -13,10 +13,11 @@ import com.checkout.payment.gateway.bank.model.BankPaymentResponse;
 import com.checkout.payment.gateway.model.PostPaymentRequest;
 import com.checkout.payment.gateway.model.PostPaymentResponse;
 import com.checkout.payment.gateway.repository.PaymentsRepository;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.YearMonth;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -32,8 +33,14 @@ class PaymentGatewayServiceTest {
   @Mock
   private BankSimulatorClient bankSimulatorClient;
 
-  @InjectMocks
+  private SimpleMeterRegistry meterRegistry;
   private PaymentGatewayService paymentGatewayService;
+
+  @BeforeEach
+  void setUp() {
+    meterRegistry = new SimpleMeterRegistry();
+    paymentGatewayService = new PaymentGatewayService(paymentsRepository, bankSimulatorClient, meterRegistry);
+  }
 
   /**
    * Verifies that an authorized bank response produces an authorized payment.
@@ -52,6 +59,8 @@ class PaymentGatewayServiceTest {
     assertThat(payment.getExpiryYear()).isEqualTo(request.getExpiryYear());
     assertThat(payment.getCurrency()).isEqualTo("GBP");
     assertThat(payment.getAmount()).isEqualTo(100);
+    assertThat(meterRegistry.counter("payment.process.outcome", "outcome", "authorized").count())
+        .isEqualTo(1.0);
     verify(paymentsRepository).add(payment);
   }
 

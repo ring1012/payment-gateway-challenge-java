@@ -7,6 +7,9 @@ import com.checkout.payment.gateway.model.PaymentStatus;
 import com.checkout.payment.gateway.model.PostPaymentRequest;
 import com.checkout.payment.gateway.model.PostPaymentResponse;
 import com.checkout.payment.gateway.repository.PaymentsRepository;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import java.time.YearMonth;
 import java.util.Set;
 import java.util.UUID;
@@ -26,17 +29,25 @@ public class PaymentGatewayService {
 
   private final PaymentsRepository paymentsRepository;
   private final BankSimulatorClient bankSimulatorClient;
+  private final MeterRegistry meterRegistry;
+  private final Timer processPaymentTimer;
 
   /**
    * Creates the payment gateway service.
    *
    * @param paymentsRepository the payment storage
    * @param bankSimulatorClient the acquiring bank client
+   * @param meterRegistry the metrics registry
    */
   public PaymentGatewayService(PaymentsRepository paymentsRepository,
-      BankSimulatorClient bankSimulatorClient) {
+      BankSimulatorClient bankSimulatorClient,
+      MeterRegistry meterRegistry) {
     this.paymentsRepository = paymentsRepository;
     this.bankSimulatorClient = bankSimulatorClient;
+    this.meterRegistry = meterRegistry;
+    this.processPaymentTimer = Timer.builder("payment.process.duration")
+        .description("Time spent processing a payment request")
+        .register(meterRegistry);
   }
 
   /**
@@ -59,25 +70,37 @@ public class PaymentGatewayService {
    * @throws InvalidPaymentRequestException when the request fails business validation
    */
   public PostPaymentResponse processPayment(PostPaymentRequest paymentRequest) {
-    validateBusinessRules(paymentRequest);
+    return processPaymentTimer.record(() -> {
+      try {
+        validateBusinessRules(paymentRequest);
 
-    BankPaymentResponse bankResponse = bankSimulatorClient.authorize(paymentRequest);
-    PaymentStatus status = Boolean.TRUE.equals(bankResponse.getAuthorized())
-        ? PaymentStatus.AUTHORIZED
-        : PaymentStatus.DECLINED;
+        BankPaymentResponse bankResponse = bankSimulatorClient.authorize(paymentRequest);
+        PaymentStatus status = Boolean.TRUE.equals(bankResponse.getAuthorized())
+            ? PaymentStatus.AUTHORIZED
+            : PaymentStatus.DECLINED;
 
-    PostPaymentResponse payment = new PostPaymentResponse();
-    payment.setId(UUID.randomUUID());
-    payment.setStatus(status);
-    payment.setCardNumberLastFour(extractLastFourDigits(paymentRequest.getCardNumber()));
-    payment.setExpiryMonth(paymentRequest.getExpiryMonth());
-    payment.setExpiryYear(paymentRequest.getExpiryYear());
-    payment.setCurrency(paymentRequest.getCurrency());
-    payment.setAmount(paymentRequest.getAmount());
+        PostPaymentResponse payment = new PostPaymentResponse();
+        payment.setId(UUID.randomUUID());
+        payment.setStatus(status);
+        payment.setCardNumberLastFour(extractLastFourDigits(paymentRequest.getCardNumber()));
+        payment.setExpiryMonth(paymentRequest.getExpiryMonth());
+        payment.setExpiryYear(paymentRequest.getExpiryYear());
+        payment.setCurrency(paymentRequest.getCurrency());
+        payment.setAmount(paymentRequest.getAmount());
 
-    paymentsRepository.add(payment);
-    LOG.info("Payment {} processed with status {}", payment.getId(), status);
-    return payment;
+        paymentsRepository.add(payment);
+        recordOutcome(status.getValue().toLowerCase());
+        LOG.info("Payment {} processed with status {} currency={} amount={}",
+            payment.getId(), status, payment.getCurrency(), payment.getAmount());
+        return payment;
+      } catch (InvalidPaymentRequestException ex) {
+        recordOutcome("rejected");
+        throw ex;
+      } catch (Exception ex) {
+        recordOutcome("error");
+        throw ex;
+      }
+    });
   }
 
   /**
@@ -115,5 +138,13 @@ public class PaymentGatewayService {
    */
   private int extractLastFourDigits(String cardNumber) {
     return Integer.parseInt(cardNumber.substring(cardNumber.length() - 4));
+  }
+
+  private void recordOutcome(String outcome) {
+    Counter.builder("payment.process.outcome")
+        .description("Payment processing outcomes")
+        .tag("outcome", outcome)
+        .register(meterRegistry)
+        .increment();
   }
 }

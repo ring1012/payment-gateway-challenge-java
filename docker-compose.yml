@@ -18,13 +18,17 @@ services:
       POSTGRES_DB: payment
       POSTGRES_USER: payment
       POSTGRES_PASSWORD: payment
+      # Explicit so the bind mount always points at the real data directory.
+      PGDATA: /var/lib/postgresql/data
     ports:
       # Published on localhost so the dev profile can connect from the host
       # without exposing PostgreSQL on external interfaces.
       - "127.0.0.1:5432:5432"
     volumes:
-      # Named volume is the persistent database (the Compose equivalent of a PVC).
-      - postgres-data:/var/lib/postgresql/data
+      # Bind-mounted host directory: the database files live on the host
+      # instead of inside a Docker named volume. Override POSTGRES_DATA_DIR to
+      # use an absolute path somewhere else.
+      - ${POSTGRES_DATA_DIR:-./data/postgres}:/var/lib/postgresql/data
       # Creates the separate payment_dev database on first initialization.
       - ./src/main/resources/db/init-dev-database.sql:/docker-entrypoint-initdb.d/01-init-dev-database.sql:ro
     healthcheck:
@@ -56,8 +60,36 @@ services:
     networks:
       - payment-network
 
-volumes:
-  postgres-data:
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    ports:
+      - "9191:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+    depends_on:
+      - payment-gateway
+    restart: unless-stopped
+    networks:
+      - payment-network
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+    networks:
+      - payment-network
 
 networks:
   payment-network:
