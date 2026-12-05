@@ -1,0 +1,241 @@
+openapi: 3.0.3
+info:
+  title: Payment Gateway API
+  description: |
+    A small payment gateway that lets a merchant process a card payment and
+    retrieve a previously processed payment.
+
+    The gateway validates the request, calls the acquiring bank simulator and
+    stores only the last four digits of the card number. The full card number
+    and CVV are never stored.
+  version: 1.0.0
+
+servers:
+  - url: http://127.0.0.1:8090
+    description: Local development (dev profile)
+  - url: http://127.0.0.1:9090
+    description: Local production profile
+
+tags:
+  - name: Payments
+    description: Process and retrieve card payments
+
+paths:
+  /payment:
+    post:
+      tags:
+        - Payments
+      summary: Process a card payment
+      description: |
+        Validates the card details, authorizes the payment with the bank
+        simulator and stores the result.
+
+        A payment that reaches the bank is returned with status `Authorized` or
+        `Declined`. Invalid request data is rejected with `400` and is not sent
+        to the bank.
+      operationId: processPayment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PostPaymentRequest'
+            examples:
+              authorized:
+                summary: Card ending in an odd digit
+                value:
+                  card_number: "2222405343248877"
+                  expiry_month: 12
+                  expiry_year: 2030
+                  currency: GBP
+                  amount: 100
+                  cvv: "123"
+              declined:
+                summary: Card ending in an even digit
+                value:
+                  card_number: "2222405343248878"
+                  expiry_month: 12
+                  expiry_year: 2030
+                  currency: GBP
+                  amount: 100
+                  cvv: "123"
+      responses:
+        '201':
+          description: Payment processed successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostPaymentResponse'
+        '400':
+          description: Invalid payment request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: Acquiring bank simulator unavailable or did not respond in time
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /payment/{id}:
+    get:
+      tags:
+        - Payments
+      summary: Retrieve a payment
+      description: |
+        Returns the details of a previously processed payment.
+
+        Card data is masked: only the last four digits are returned, never the
+        full card number or CVV.
+      operationId: getPaymentById
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Payment identifier
+          schema:
+            type: string
+            format: uuid
+            example: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+      responses:
+        '200':
+          description: Payment found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostPaymentResponse'
+              examples:
+                found:
+                  summary: Stored payment
+                  value:
+                    id: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                    status: Authorized
+                    cardNumberLastFour: 8877
+                    expiryMonth: 12
+                    expiryYear: 2030
+                    currency: GBP
+                    amount: 100
+        '400':
+          description: Payment identifier is not a valid UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Payment not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  schemas:
+    PostPaymentRequest:
+      type: object
+      required:
+        - card_number
+        - expiry_month
+        - expiry_year
+        - currency
+        - amount
+        - cvv
+      properties:
+        card_number:
+          type: string
+          description: Card number without separators.
+          pattern: '^\d{14,19}$'
+          example: "2222405343248877"
+        expiry_month:
+          type: integer
+          description: Card expiry month.
+          minimum: 1
+          maximum: 12
+          example: 12
+        expiry_year:
+          type: integer
+          description: |
+            Four digit card expiry year. The combination of expiry month and
+            year must not be in the past.
+          example: 2030
+        currency:
+          type: string
+          description: Three letter ISO currency code supported by the gateway.
+          pattern: '^[A-Z]{3}$'
+          x-extensible-enum:
+            - GBP
+            - USD
+            - EUR
+          example: GBP
+        amount:
+          type: integer
+          format: int32
+          description: Amount in the minor currency unit.
+          example: 100
+        cvv:
+          type: string
+          description: Card verification value.
+          pattern: '^\d{3,4}$'
+          example: "123"
+
+    PostPaymentResponse:
+      type: object
+      required:
+        - id
+        - status
+        - cardNumberLastFour
+        - expiryMonth
+        - expiryYear
+        - currency
+        - amount
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Payment identifier.
+          example: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        cardNumberLastFour:
+          type: integer
+          description: Last four digits of the card number.
+          example: 8877
+        expiryMonth:
+          type: integer
+          minimum: 1
+          maximum: 12
+          example: 12
+        expiryYear:
+          type: integer
+          example: 2030
+        currency:
+          type: string
+          x-extensible-enum:
+            - GBP
+            - USD
+            - EUR
+          example: GBP
+        amount:
+          type: integer
+          format: int32
+          description: Amount in the minor currency unit.
+          example: 100
+
+    PaymentStatus:
+      type: string
+      description: Result of the payment authorization.
+      enum:
+        - Authorized
+        - Declined
+      example: Authorized
+
+    ErrorResponse:
+      type: object
+      required:
+        - message
+      properties:
+        message:
+          type: string
+          description: Human readable error message.
+          example: card number must be 14 to 19 digits

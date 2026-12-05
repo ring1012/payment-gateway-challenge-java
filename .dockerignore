@@ -1,0 +1,10 @@
+.git
+.gradle
+build
+out
+.idea
+*.iml
+.env*
+README.md
+docker-compose*.yml
+

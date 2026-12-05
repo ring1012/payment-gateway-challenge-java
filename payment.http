@@ -1,0 +1,43 @@
+@paymentId = replace-with-a-payment-id
+
+### Process a payment (authorized: card number ends with an odd digit)
+POST {{baseUrl}}/payment
+Content-Type: application/json
+
+{
+  "card_number": "2222405343248877",
+  "expiry_month": 12,
+  "expiry_year": 2030,
+  "currency": "GBP",
+  "amount": 100,
+  "cvv": "123"
+}
+
+### Process a payment (declined: card number ends with an even digit)
+POST {{baseUrl}}/payment
+Content-Type: application/json
+
+{
+  "card_number": "2222405343248878",
+  "expiry_month": 12,
+  "expiry_year": 2030,
+  "currency": "GBP",
+  "amount": 100,
+  "cvv": "123"
+}
+
+### Process a payment (rejected: invalid card number)
+POST {{baseUrl}}/payment
+Content-Type: application/json
+
+{
+  "card_number": "123",
+  "expiry_month": 12,
+  "expiry_year": 2030,
+  "currency": "GBP",
+  "amount": 100,
+  "cvv": "123"
+}
+
+### Get a payment by id
+GET {{baseUrl}}/payment/{{paymentId}}

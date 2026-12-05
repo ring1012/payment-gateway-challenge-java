@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.checkout.payment.gateway.mapper.PaymentsMapper">
+
+  <resultMap id="PaymentResultMap" type="com.checkout.payment.gateway.model.PostPaymentResponse">
+    <id property="id" column="id"
+        typeHandler="com.checkout.payment.gateway.typehandler.UuidTypeHandler"/>
+    <result property="status" column="status"/>
+    <result property="cardNumberLastFour" column="card_number_last_four"/>
+    <result property="expiryMonth" column="expiry_month"/>
+    <result property="expiryYear" column="expiry_year"/>
+    <result property="currency" column="currency"/>
+    <result property="amount" column="amount"/>
+  </resultMap>
+
+  <insert id="insert">
+    INSERT INTO payments (id, status, card_number_last_four, expiry_month, expiry_year, currency,
+                          amount)
+    VALUES (#{payment.id,typeHandler=com.checkout.payment.gateway.typehandler.UuidTypeHandler},
+            #{payment.status},
+            #{payment.cardNumberLastFour},
+            #{payment.expiryMonth},
+            #{payment.expiryYear},
+            #{payment.currency},
+            #{payment.amount})
+  </insert>
+
+  <select id="findById" resultMap="PaymentResultMap">
+    SELECT id, status, card_number_last_four, expiry_month, expiry_year, currency, amount
+    FROM payments
+    WHERE id = #{id,typeHandler=com.checkout.payment.gateway.typehandler.UuidTypeHandler}
+  </select>
+
+</mapper>

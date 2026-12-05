@@ -2,6 +2,7 @@ plugins {
     id 'java'
     id 'org.springframework.boot' version '3.1.5'
     id 'io.spring.dependency-management' version '1.0.15.RELEASE'
+    id 'org.openapi.generator' version '7.2.0'
 }
 
 group = 'com.checkout'
@@ -17,11 +18,101 @@ repositories {
 
 dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
     implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.2.0'
 
+    // MyBatis 3 for Spring Boot 3.1.x; spring-boot-starter-jdbc brings HikariCP transitively.
+    implementation 'org.mybatis.spring.boot:mybatis-spring-boot-starter:3.0.2'
+    runtimeOnly 'org.postgresql:postgresql'
+
+    // Tests use an in-memory H2 database; it is not packaged into the application.
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testRuntimeOnly 'com.h2database:h2'
 }
 
 tasks.named('test') {
     useJUnitPlatform()
+}
+
+// The merchant API models are generated from the OpenAPI contract so that the
+// specification stays the single source of truth for the wire format.
+def openApiGeneratedDir = layout.buildDirectory.dir('generated/openapi')
+def bankOpenApiGeneratedDir = layout.buildDirectory.dir('generated/openapi-bank')
+
+sourceSets {
+    main {
+        java {
+            srcDir(openApiGeneratedDir.map { it.dir('src/main/java') })
+            srcDir(bankOpenApiGeneratedDir.map { it.dir('src/main/java') })
+        }
+    }
+}
+
+tasks.named('compileJava') {
+    dependsOn 'openApiGenerate', 'openApiGenerateBank'
+}
+
+openApiGenerate {
+    generatorName = 'spring'
+    inputSpec = "$projectDir/src/main/resources/openapi/payment-gateway.yaml"
+    outputDir = openApiGeneratedDir.get().asFile.absolutePath
+    cleanupOutput = true
+    modelPackage = 'com.checkout.payment.gateway.model'
+    configOptions = [
+        useSpringBoot3         : 'true',
+        useJakartaEe           : 'true',
+        useBeanValidation      : 'true',
+        openApiNullable        : 'false',
+        annotationLibrary      : 'none',
+        documentationProvider  : 'none',
+        hideGenerationTimestamp: 'true',
+        serializableModel      : 'true',
+    ]
+    globalProperties = [
+        apis           : 'false',
+        models         : '',
+        supportingFiles: 'false',
+        apiTests       : 'false',
+        apiDocs        : 'false',
+        modelTests     : 'false',
+        modelDocs      : 'false',
+    ]
+    generateApiTests = false
+    generateApiDocumentation = false
+    generateModelTests = false
+    generateModelDocumentation = false
+}
+
+// The bank simulator is an external service. Its contract is maintained in a
+// separate OpenAPI file and its models are generated into their own package.
+tasks.register('openApiGenerateBank',
+    org.openapitools.generator.gradle.plugin.tasks.GenerateTask) {
+    generatorName = 'spring'
+    inputSpec = "$projectDir/src/main/resources/openapi/bank-simulator.yaml"
+    outputDir = bankOpenApiGeneratedDir.get().asFile.absolutePath
+    cleanupOutput = true
+    modelPackage = 'com.checkout.payment.gateway.bank.model'
+    configOptions = [
+        useSpringBoot3         : 'true',
+        useJakartaEe           : 'true',
+        useBeanValidation      : 'false',
+        openApiNullable        : 'false',
+        annotationLibrary      : 'none',
+        documentationProvider  : 'none',
+        hideGenerationTimestamp: 'true',
+        serializableModel      : 'true',
+    ]
+    globalProperties = [
+        apis           : 'false',
+        models         : '',
+        supportingFiles: 'false',
+        apiTests       : 'false',
+        apiDocs        : 'false',
+        modelTests     : 'false',
+        modelDocs      : 'false',
+    ]
+    generateApiTests = false
+    generateApiDocumentation = false
+    generateModelTests = false
+    generateModelDocumentation = false
 }

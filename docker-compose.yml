@@ -1,8 +1,5 @@
-version: "3.8"
-
 services:
   bank_simulator:
-    container_name: bank_simulator
     image: bbyars/mountebank:2.8.1
     ports:
       - "2525:2525"
@@ -12,4 +9,55 @@ services:
       - type: bind
         source: ./imposters
         target: /imposters
-      
+    networks:
+      - payment-network
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: payment
+      POSTGRES_USER: payment
+      POSTGRES_PASSWORD: payment
+    ports:
+      # Published on localhost so the dev profile can connect from the host
+      # without exposing PostgreSQL on external interfaces.
+      - "127.0.0.1:5432:5432"
+    volumes:
+      # Named volume is the persistent database (the Compose equivalent of a PVC).
+      - postgres-data:/var/lib/postgresql/data
+      # Creates the separate payment_dev database on first initialization.
+      - ./src/main/resources/db/init-dev-database.sql:/docker-entrypoint-initdb.d/01-init-dev-database.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payment -d payment"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    networks:
+      - payment-network
+
+  payment-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: payment-gateway:production
+    ports:
+      - "9090:9090"
+    environment:
+      # Containers have their own localhost, so the app reaches the simulator
+      # through the Compose service name.
+      BANK_URL: http://bank_simulator:8080/payments
+    depends_on:
+      bank_simulator:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - payment-network
+
+volumes:
+  postgres-data:
+
+networks:
+  payment-network:
