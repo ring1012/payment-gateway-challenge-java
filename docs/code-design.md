@@ -9,7 +9,7 @@ The code follows a small layered design:
 - `service` (`BankSimulatorClient`) - integration boundary to the acquiring bank; maps request and translates transport failures.
 - `repository`/`mapper` (`PaymentsRepository`, `PaymentsMapper`, MyBatis XML) - persistence boundary.
 - `model` / `bank.model` - generated API models from OpenAPI contracts (merchant and bank kept separate).
-- `exception` + `CommonExceptionHandler` - typed failures translated to consistent API errors.
+- `exception` - typed failures thrown by the service; the controller translates them to consistent API errors.
 - `configuration` - infrastructure beans (RestTemplate timeouts, OpenAPI resource exposure).
 
 ## Key design choices

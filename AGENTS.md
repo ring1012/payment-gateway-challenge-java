@@ -130,7 +130,8 @@ expiry_month, expiry_year, currency, amount
 - Keep the existing layering: controller → service → repository/mapper. Do not split out use case, domain, or DTO mapping
   layers for just two endpoints.
 - Use the existing exception types: `InvalidPaymentRequestException` (400), `EventProcessingException`
-  (404), `BankSimulatorException` (502), all mapped in `CommonExceptionHandler`.
+  (404), `BankSimulatorException` (502). The controller catches them and builds the `ErrorResponse`
+  itself; do not reintroduce a global `@ControllerAdvice` for these.
 - Do not modify `.editorconfig` or `imposters/` (provided by the task; keep them as-is).
 
 ## 9. Testing

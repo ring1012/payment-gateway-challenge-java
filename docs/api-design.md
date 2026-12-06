@@ -22,7 +22,7 @@
 - **Status** is an explicit enum: `Authorized`, `Declined`.
 - **IDs** are UUIDs.
 - **Validation** is layered:
-  - schema/bean validation for shape/format (`@Valid`, OpenAPI-generated constraints)
+  - schema/bean validation for shape/format (OpenAPI-generated constraints, run by the controller's `Validator`)
   - business validation for rules not well expressed by schema (expiry in past, ISO 4217 currency)
 
 ## Error model
@@ -33,7 +33,7 @@ Errors return a consistent JSON body:
 { "message": "..." }
 ```
 
-Mapping (see `CommonExceptionHandler`):
+Mapping (done in `PaymentGatewayController`, which returns the `ErrorResponse` directly):
 - invalid body/field/path parameter -> `400`
 - business validation failure -> `400`
 - unknown payment id -> `404`

@@ -1,5 +1,6 @@
 package com.checkout.payment.gateway.service;
 
+import com.checkout.payment.gateway.exception.BankSimulatorException;
 import com.checkout.payment.gateway.exception.EventProcessingException;
 import com.checkout.payment.gateway.exception.InvalidPaymentRequestException;
 import com.checkout.payment.gateway.bank.model.BankPaymentResponse;
@@ -67,6 +68,7 @@ public class PaymentGatewayService {
    * @param paymentRequest the merchant payment request
    * @return the processed payment
    * @throws InvalidPaymentRequestException when the request fails business validation
+   * @throws BankSimulatorException when the bank simulator is unavailable or fails
    */
   public PostPaymentResponse processPayment(PostPaymentRequest paymentRequest) {
     return processPaymentTimer.record(() -> {
@@ -97,8 +99,8 @@ public class PaymentGatewayService {
       } catch (InvalidPaymentRequestException ex) {
         recordOutcome("rejected");
         throw ex;
-      } catch (Exception ex) {
-        recordOutcome("error");
+      } catch (BankSimulatorException ex) {
+        recordOutcome("bank-error");
         throw ex;
       }
     });
