@@ -2,6 +2,20 @@
 
 Spring Boot implementation of the Payment Gateway challenge. It validates merchant payment requests, calls the acquiring bank simulator, stores the result, and returns a masked payment response (only the last 4 card digits).
 
+## Hosted environments
+
+The project is deployed at these public URLs:
+
+| Environment | URL | What it is |
+|---|---|---|
+| Remote OpenCode | https://xoo.air1.pp.ua | Web entry point for the remote coding session |
+| Remote workstation | https://xod.air1.pp.ua | Remote development workstation |
+| Remote server | https://xos.air1.pp.ua | Remote server hosting the deployed stack |
+| Request simulator | https://xoe.air1.pp.ua | Front end for sending test payment requests to the gateway |
+| Monitoring dashboard | https://xog.air1.pp.ua | Grafana dashboards for metrics, latency, and payment outcomes |
+
+See [`docs/packaging-and-hosting.md`](docs/packaging-and-hosting.md) for how the stack is built and deployed, and [`docs/observability.md`](docs/observability.md) for what the dashboard shows.
+
 ## Documentation (interview competencies)
 
 The README is the entry point; detailed notes are split by competency:
