@@ -26,6 +26,8 @@ All metrics include the common tag `application=payment-gateway`.
 
 Tags: `method` (`POST`/`GET`), `path` (`/payment`, `/payment/{id}`), `status` (`200/201/400/404/502/500`), `outcome` (`success`/`error`).
 
+`payment.api.request.duration` is exported as a Prometheus histogram with SLO bucket boundaries of 50ms, 100ms, 250ms, 500ms, 1s, 2s, and 5s (configured in `application.properties`). The Grafana p95 panel therefore uses `histogram_quantile(... _bucket)`. Without this configuration Micrometer publishes a plain summary (`_count`/`_sum`/`_max`) and the panel has no data.
+
 ### Payment processing metrics (service)
 
 `PaymentGatewayService` records domain-level metrics around payment processing:

@@ -1,6 +1,7 @@
 package com.checkout.payment.gateway.controller;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -16,6 +17,7 @@ import com.checkout.payment.gateway.model.PostPaymentResponse;
 import com.checkout.payment.gateway.repository.PaymentsRepository;
 import com.checkout.payment.gateway.service.BankSimulatorClient;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import java.time.YearMonth;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -186,6 +188,12 @@ class PaymentGatewayControllerTest {
     assertNotNull(meterRegistry.find("payment.api.requests")
         .tags("method", "POST", "path", "/payment", "status", "400", "outcome", "error")
         .counter());
+    Timer duration = meterRegistry.find("payment.api.request.duration")
+        .tags("method", "POST", "path", "/payment", "status", "400", "outcome", "error")
+        .timer();
+    assertNotNull(duration);
+    assertTrue(duration.takeSnapshot().histogramCounts().length > 0,
+        "API latency must be published as a histogram for the p95 dashboard panel");
   }
 
   /**

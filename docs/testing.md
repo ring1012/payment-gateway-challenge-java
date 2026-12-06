@@ -1,4 +1,4 @@
-# Testing Mindset
+# Testing Strategy
 
 ## How to run
 

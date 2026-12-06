@@ -16,18 +16,18 @@ The project is deployed at these public URLs:
 
 See [`docs/packaging-and-hosting.md`](docs/packaging-and-hosting.md) for how the stack is built and deployed, and [`docs/observability.md`](docs/observability.md) for what the dashboard shows.
 
-## Documentation (interview competencies)
+## Documentation
 
-The README is the entry point; detailed notes are split by competency:
+The README is the entry point; detailed notes are split by topic:
 
-| Competency | Doc |
+| Topic | Doc |
 |---|---|
 | API Design | [`docs/api-design.md`](docs/api-design.md) |
 | Code Design | [`docs/code-design.md`](docs/code-design.md) |
-| Testing Mindset | [`docs/testing.md`](docs/testing.md) |
+| Testing | [`docs/testing.md`](docs/testing.md) |
 | Packaging / Hosting | [`docs/packaging-and-hosting.md`](docs/packaging-and-hosting.md) |
 | Observability | [`docs/observability.md`](docs/observability.md) |
-| Technical Documentation | This README + `docs/*` + OpenAPI spec (`src/main/resources/openapi/*.yaml`) |
+| Documentation | This README + `docs/*` + OpenAPI spec (`src/main/resources/openapi/*.yaml`) |
 
 ## Quick start
 
