@@ -31,7 +31,7 @@ This pins containers to the `production` profile (no accidental dev config in Do
 - `prometheus` - scrapes gateway metrics (port `9191`).
 - `grafana` - visualizes Prometheus metrics (port `3000`, provisioned datasource/dashboard).
 
-The gateway depends on Postgres health and bank simulator startup; it receives `BANK_URL=http://bank_simulator:8080/payments`.
+The gateway depends on Postgres health and bank simulator startup; it receives `BANK_URL=http://bank_simulator:8080/payments` and a stable `PAYMENT_OUTBOX_ENCRYPTION_KEY`.
 
 ## Profiles / configuration
 
@@ -41,7 +41,7 @@ The gateway depends on Postgres health and bank simulator startup; it receives `
 | `production` | Docker/container | `9090` | `postgres:5432/payment` (overridable by env) |
 | `test` | automated tests | n/a | H2 in-memory |
 
-Production DB settings can be overridden with `DB_URL`, `DB_USER`, `DB_PASSWORD`; bank URL via `BANK_URL`.
+Production DB settings can be overridden with `DB_URL`, `DB_USER`, `DB_PASSWORD`; bank URL via `BANK_URL`. Supply `PAYMENT_OUTBOX_ENCRYPTION_KEY` as Base64-encoded 32-byte key material through the deployment secret manager. Keep the key stable until all queued payloads are complete.
 
 ## Deploy/run commands
 

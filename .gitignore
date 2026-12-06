@@ -39,3 +39,6 @@ out/
 
 # PostgreSQL bind-mount directory (local database files)
 data/
+
+# Local secrets such as PAYMENT_OUTBOX_ENCRYPTION_KEY
+.env

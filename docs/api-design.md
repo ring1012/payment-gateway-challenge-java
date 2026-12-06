@@ -11,7 +11,7 @@
 
 | Method | Path | Purpose | Success | Main errors |
 |---|---|---|---|---|
-| `POST` | `/payment` | Validate, authorize, store, and return a payment | `201 Created` | `400` invalid request, `502` bank unavailable/timeout |
+| `POST` | `/payment` | Validate, store, and queue a payment | `201 Created` | `400` invalid request |
 | `GET` | `/payment/{id}` | Retrieve a stored payment | `200 OK` | `400` invalid UUID, `404` not found |
 
 ## Request/response decisions
@@ -19,8 +19,11 @@
 - **Amount** is an integer in the currency's minor unit (`int32`) to avoid floating-point currency issues. The number of decimal places comes from ISO 4217: `100` = 1.00 GBP/USD/EUR, `100` = 100 JPY, `1000` = 1.000 KWD.
 - **Currency** is a plain string validated at runtime as a payable ISO 4217 code using the `nv-i18n` `CurrencyCode` enum, so the supported set is not hard-coded in this project and invalid values still produce a clear `400`.
 - **Card data**: request accepts `card_number` and `cvv` for authorization only; response never returns them. Only `cardNumberLastFour` is exposed.
-- **Status** is an explicit enum: `Authorized`, `Declined`.
+- **Status** is an explicit enum: `Init`, `Authorized`, `Declined`.
 - **IDs** are UUIDs.
+- **Idempotency** is required through the `Idempotency-Key` header (1–128 characters). The key is unique in the database; a repeat returns the original payment and does not create another outbox task.
+- **Asynchronous authorization**: a successful POST returns `Init`; the scheduled worker later transitions it to `Authorized` or `Declined`. Bank availability does not change the already returned HTTP response.
+- **Outbox processing**: polling starts 10 minutes after application startup and repeats every minute, with up to 15 seconds of random delay before each query to reduce multi-pod CAS contention. Payment/outbox creation and final payment/outbox updates are transactional.
 - **Validation** is layered:
   - schema/bean validation for shape/format (OpenAPI-generated constraints, run by the controller's `Validator`)
   - business validation for rules not well expressed by schema (expiry in past, ISO 4217 currency)
@@ -37,7 +40,14 @@ Mapping (done in `PaymentGatewayController`, which returns the `ErrorResponse` d
 - invalid body/field/path parameter -> `400`
 - business validation failure -> `400`
 - unknown payment id -> `404`
-- bank simulator unavailable/timeout/empty response -> `502`
+- unavailable bank -> the outbox task remains pending for delayed retry; the payment remains `Init`
+
+The payment stores an AES-GCM-encrypted card number for authorized access and the outbox stores
+separately encrypted card number and CVV until the task completes. The outbox secret fields are
+cleared on completion; neither value is logged or returned.
+
+The original task wording calls invalid request data `Rejected`. It is still a validation failure:
+the controller returns `400` with `{"message":"..."}` before creating a payment or calling the bank.
 
 ## Compatibility / evolution notes
 

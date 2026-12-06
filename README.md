@@ -1,6 +1,6 @@
 # Payment Gateway (Java)
 
-Spring Boot implementation of the Payment Gateway challenge. It validates merchant payment requests, calls the acquiring bank simulator, stores the result, and returns a masked payment response (only the last 4 card digits).
+Spring Boot implementation of the Payment Gateway challenge. It validates merchant payment requests, durably queues bank authorization through an outbox, and returns a masked payment response (only the last 4 card digits).
 
 ## Hosted environments
 
@@ -38,6 +38,10 @@ Requirements: JDK 17, Docker.
 # run tests (no external DB/bank needed; uses H2)
 ./gradlew test
 
+# One-time key generation: save this output as PAYMENT_OUTBOX_ENCRYPTION_KEY
+# in a private .env file or secret store, then keep that same key across restarts.
+openssl rand -base64 32
+
 # start local dependencies + gateway + Prometheus
 docker compose up -d --build
 ```
@@ -61,10 +65,12 @@ docker compose up -d postgres bank_simulator
 
 The contract is defined in `src/main/resources/openapi/payment-gateway.yaml` (source of truth). Models are generated at build time.
 
-- `POST /payment` - validate + authorize + store a payment. Returns `201` with `Authorized`/`Declined`; `400` for invalid input; `502` when the bank simulator is unavailable/times out.
+- `POST /payment` - validate + transactionally store a payment and outbox task. Requires `Idempotency-Key`; returns `201` with `Init`. A scheduled worker authorizes asynchronously and changes the status to `Authorized`/`Declined`.
 - `GET /payment/{id}` - retrieve a stored payment. Returns `200`, `400` for invalid UUID, `404` when not found.
 
-See [`docs/api-design.md`](docs/api-design.md) for the full design rationale.
+Invalid input returns `400` without persistence or bank traffic. Reusing an idempotency key returns its original payment. The worker starts polling 10 minutes after startup, then polls once per minute with up to 15 seconds of random jitter, retries bank failures, and reclaims tasks after their lease expires. Payment and outbox state updates are committed transactionally; full card number and CVV are encrypted at rest.
+
+See [`docs/api-design.md`](docs/api-design.md) and [`docs/code-design.md`](docs/code-design.md) for the lifecycle, transaction, lease, and retry details.
 
 ## Local development
 
@@ -146,3 +152,21 @@ pass its health check before starting.
 The schema is initialized from `src/main/resources/db/schema.sql` on every start with
 `CREATE TABLE IF NOT EXISTS`. Use a migration tool such as Flyway or Liquibase for later schema
 changes.
+
+This version adds the idempotency and encrypted card-number columns and the outbox table. Before the first updated
+startup, manually remove the old tables in each existing database (this deletes existing payment
+data; do not run it if that data must be retained):
+
+```bash
+docker compose exec postgres psql -U payment -d payment \
+  -c "DROP TABLE IF EXISTS payment_outbox; DROP TABLE IF EXISTS payments;"
+docker compose exec postgres psql -U payment -d payment_dev \
+  -c "DROP TABLE IF EXISTS payment_outbox; DROP TABLE IF EXISTS payments;"
+```
+
+PostgreSQL and H2 both support the transactions used to insert the payment/outbox pair atomically.
+The outbox stores the card number and CVV as separate encrypted values and clears them after a
+successful authorization response; the payment table retains only its encrypted card-number copy.
+The production profile requires `PAYMENT_OUTBOX_ENCRYPTION_KEY`, a stable Base64-encoded 32-byte
+AES key. Keep it in a secret store or a git-ignored `.env`; do not rotate it while encrypted tasks
+remain pending. The dev profile has a local-only fallback key.

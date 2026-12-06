@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.checkout.payment.gateway.mapper.OutboxMapper">
+
+  <resultMap id="OutboxTaskResultMap" type="com.checkout.payment.gateway.repository.OutboxTask">
+    <id property="paymentId" column="payment_id"
+        typeHandler="com.checkout.payment.gateway.typehandler.UuidTypeHandler"/>
+    <result property="encryptedCardNumber" column="encrypted_card_number"/>
+    <result property="encryptedCvv" column="encrypted_cvv"/>
+    <result property="expiryDate" column="expiry_date"/>
+    <result property="currency" column="currency"/>
+    <result property="amount" column="amount"/>
+    <result property="attempts" column="attempts"/>
+  </resultMap>
+
+  <insert id="insert">
+    INSERT INTO payment_outbox (payment_id, encrypted_card_number, encrypted_cvv, expiry_date,
+                                currency, amount, status, attempts, available_at, created_at,
+                                updated_at)
+    VALUES (#{task.paymentId,typeHandler=com.checkout.payment.gateway.typehandler.UuidTypeHandler},
+            #{task.encryptedCardNumber}, #{task.encryptedCvv}, #{task.expiryDate},
+            #{task.currency}, #{task.amount}, 'PENDING', 0, #{now}, #{now}, #{now})
+  </insert>
+
+  <select id="findClaimable" resultMap="OutboxTaskResultMap">
+    SELECT payment_id, encrypted_card_number, encrypted_cvv, expiry_date, currency, amount,
+           attempts
+    FROM payment_outbox
+    WHERE (status = 'PENDING' AND available_at &lt;= #{now})
+       OR (status = 'PROCESSING' AND lease_until &lt;= #{now})
+    ORDER BY available_at, created_at
+    LIMIT #{limit}
+  </select>
+
+  <update id="claim">
+    UPDATE payment_outbox
+    SET status = 'PROCESSING', lease_until = #{leaseUntil},
+        lease_token =
+          #{leaseToken,typeHandler=com.checkout.payment.gateway.typehandler.UuidTypeHandler},
+        attempts = attempts + 1, updated_at = #{now}
+    WHERE payment_id =
+          #{paymentId,typeHandler=com.checkout.payment.gateway.typehandler.UuidTypeHandler}
+      AND ((status = 'PENDING' AND available_at &lt;= #{now})
+        OR (status = 'PROCESSING' AND lease_until &lt;= #{now}))
+  </update>
+
+  <update id="complete">
+    UPDATE payment_outbox
+    SET status = 'COMPLETED', encrypted_card_number = '', encrypted_cvv = '',
+        lease_until = NULL, lease_token = NULL, updated_at = #{now}
+    WHERE payment_id =
+          #{paymentId,typeHandler=com.checkout.payment.gateway.typehandler.UuidTypeHandler}
+      AND status = 'PROCESSING'
+      AND lease_token =
+          #{leaseToken,typeHandler=com.checkout.payment.gateway.typehandler.UuidTypeHandler}
+  </update>
+
+  <update id="reschedule">
+    UPDATE payment_outbox
+    SET status = 'PENDING', available_at = #{availableAt}, lease_until = NULL,
+        lease_token = NULL, updated_at = #{now}
+    WHERE payment_id =
+          #{paymentId,typeHandler=com.checkout.payment.gateway.typehandler.UuidTypeHandler}
+      AND status = 'PROCESSING'
+      AND lease_token =
+          #{leaseToken,typeHandler=com.checkout.payment.gateway.typehandler.UuidTypeHandler}
+  </update>
+
+</mapper>

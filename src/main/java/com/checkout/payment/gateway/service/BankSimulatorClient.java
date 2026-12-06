@@ -44,7 +44,17 @@ public class BankSimulatorClient {
    * @throws BankSimulatorException when the simulator cannot be reached or returns no response
    */
   public BankPaymentResponse authorize(PostPaymentRequest paymentRequest) {
-    BankPaymentRequest bankRequest = toBankRequest(paymentRequest);
+    return authorize(toBankRequest(paymentRequest));
+  }
+
+  /**
+   * Sends a durable, decrypted bank request to the acquiring bank simulator.
+   *
+   * @param bankRequest the request restored from the outbox
+   * @return the bank response
+   * @throws BankSimulatorException when the simulator cannot be reached or returns no response
+   */
+  public BankPaymentResponse authorize(BankPaymentRequest bankRequest) {
     try {
       BankPaymentResponse bankResponse = restTemplate.postForObject(
           bankSimulatorUrl, bankRequest, BankPaymentResponse.class);
@@ -54,13 +64,13 @@ public class BankSimulatorClient {
       return bankResponse;
     } catch (ResourceAccessException ex) {
       if (isTimeout(ex)) {
-        LOG.warn("Bank simulator did not respond in time: {}", ex.getMessage());
+        LOG.warn("Bank simulator timed out ({})", ex.getClass().getSimpleName());
         throw new BankSimulatorException("Bank simulator did not respond in time", ex);
       }
-      LOG.warn("Bank simulator call failed: {}", ex.getMessage());
+      LOG.warn("Bank simulator call failed ({})", ex.getClass().getSimpleName());
       throw new BankSimulatorException("Bank simulator is unavailable", ex);
     } catch (RestClientException ex) {
-      LOG.warn("Bank simulator call failed: {}", ex.getMessage());
+      LOG.warn("Bank simulator call failed ({})", ex.getClass().getSimpleName());
       throw new BankSimulatorException("Bank simulator is unavailable", ex);
     }
   }
@@ -88,7 +98,7 @@ public class BankSimulatorClient {
    * @param paymentRequest the merchant payment request
    * @return the generated bank request
    */
-  private BankPaymentRequest toBankRequest(PostPaymentRequest paymentRequest) {
+  public BankPaymentRequest toBankRequest(PostPaymentRequest paymentRequest) {
     BankPaymentRequest bankRequest = new BankPaymentRequest();
     bankRequest.setCardNumber(paymentRequest.getCardNumber());
     bankRequest.setExpiryDate(String.format("%02d/%d",

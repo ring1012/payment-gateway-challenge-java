@@ -18,6 +18,8 @@ public class PaymentEntity {
   private Integer expiryYear;
   private String currency;
   private Integer amount;
+  private String idempotencyKey;
+  private String encryptedCardNumber;
 
   /**
    * Returns the payment identifier.
@@ -143,5 +145,41 @@ public class PaymentEntity {
    */
   public void setAmount(Integer amount) {
     this.amount = amount;
+  }
+
+  /**
+   * Returns the merchant key that uniquely identifies the payment request.
+   *
+   * @return the idempotency key
+   */
+  public String getIdempotencyKey() {
+    return idempotencyKey;
+  }
+
+  /**
+   * Sets the merchant key that uniquely identifies the payment request.
+   *
+   * @param idempotencyKey the idempotency key
+   */
+  public void setIdempotencyKey(String idempotencyKey) {
+    this.idempotencyKey = idempotencyKey;
+  }
+
+  /**
+   * Returns the encrypted full card number retained for audit-free authorization recovery.
+   *
+   * @return the encrypted card number
+   */
+  public String getEncryptedCardNumber() {
+    return encryptedCardNumber;
+  }
+
+  /**
+   * Sets the encrypted full card number retained for authorization recovery.
+   *
+   * @param encryptedCardNumber the encrypted card number
+   */
+  public void setEncryptedCardNumber(String encryptedCardNumber) {
+    this.encryptedCardNumber = encryptedCardNumber;
   }
 }

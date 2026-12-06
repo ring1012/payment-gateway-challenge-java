@@ -51,6 +51,8 @@ services:
       # Containers have their own localhost, so the app reaches the simulator
       # through the Compose service name.
       BANK_URL: http://bank_simulator:8080/payments
+      # Required so encrypted outbox requests remain recoverable after restarts.
+      PAYMENT_OUTBOX_ENCRYPTION_KEY: ${PAYMENT_OUTBOX_ENCRYPTION_KEY:-}
     depends_on:
       bank_simulator:
         condition: service_started

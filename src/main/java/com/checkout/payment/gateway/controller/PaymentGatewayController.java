@@ -1,6 +1,5 @@
 package com.checkout.payment.gateway.controller;
 
-import com.checkout.payment.gateway.exception.BankSimulatorException;
 import com.checkout.payment.gateway.exception.EventProcessingException;
 import com.checkout.payment.gateway.exception.InvalidPaymentRequestException;
 import com.checkout.payment.gateway.model.ErrorResponse;
@@ -28,6 +27,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -66,13 +66,15 @@ public class PaymentGatewayController {
   }
 
   /**
-   * Parses, validates and processes a card payment through the acquiring bank.
+   * Parses and validates a card payment before atomically scheduling bank authorization.
    *
    * @param body the raw merchant request body
-   * @return the processed payment with HTTP 201, or an error response
+   * @param idempotencyKey the merchant key for safe request retries
+   * @return the initial payment with HTTP 201, or an error response
    */
   @PostMapping("/payment")
-  public ResponseEntity<Object> processPayment(@RequestBody(required = false) String body) {
+  public ResponseEntity<Object> processPayment(@RequestBody(required = false) String body,
+      @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey) {
     PostPaymentRequest paymentRequest;
     try {
       paymentRequest = objectMapper.readValue(body, PostPaymentRequest.class);
@@ -92,14 +94,12 @@ public class PaymentGatewayController {
     }
 
     try {
-      PostPaymentResponse payment = paymentGatewayService.processPayment(paymentRequest);
+      PostPaymentResponse payment =
+          paymentGatewayService.processPayment(paymentRequest, idempotencyKey);
       return ResponseEntity.status(HttpStatus.CREATED).body(payment);
     } catch (InvalidPaymentRequestException ex) {
       LOG.debug("Invalid payment request: {}", ex.getMessage());
       return error(HttpStatus.BAD_REQUEST, ex.getMessage());
-    } catch (BankSimulatorException ex) {
-      LOG.warn("Bank simulator request failed: {}", ex.getMessage());
-      return error(HttpStatus.BAD_GATEWAY, ex.getMessage());
     } catch (Exception ex) {
       LOG.error("Unexpected payment processing failure", ex);
       return error(HttpStatus.INTERNAL_SERVER_ERROR, INTERNAL_SERVER_ERROR);

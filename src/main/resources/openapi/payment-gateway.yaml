@@ -3,11 +3,12 @@ info:
   title: Payment Gateway API
   description: |
     A small payment gateway that lets a merchant process a card payment and
-    retrieve a previously processed payment.
+    retrieve a payment while its authorization is pending or after it completes.
 
-    The gateway validates the request, calls the acquiring bank simulator and
-    stores only the last four digits of the card number. The full card number
-    and CVV are never stored.
+    The gateway validates and durably queues each valid request before returning.
+    Bank authorization runs asynchronously from a transactional outbox.
+    The request key makes retries safe, and the bank request is encrypted while
+    queued; full card data is never stored in plaintext.
   version: 1.0.0
 
 servers:
@@ -25,15 +26,26 @@ paths:
     post:
       tags:
         - Payments
-      summary: Process a card payment
+      summary: Initiate a card payment
       description: |
-        Validates the card details, authorizes the payment with the bank
-        simulator and stores the result.
+        Validates the card details, stores an `Init` payment and a durable
+        outbox task in one transaction, then returns without waiting for the bank.
 
-        A payment that reaches the bank is returned with status `Authorized` or
-        `Declined`. Invalid request data is rejected with `400` and is not sent
-        to the bank.
+        The background worker changes the status to `Authorized` or `Declined`
+        when the bank responds. Repeating the request with the same
+        `Idempotency-Key` returns the original payment without creating another task.
+        Invalid request data is rejected with `400` and is not queued.
       operationId: processPayment
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Unique key reused only when retrying the same payment request.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            example: 2f9e8451-b51a-47ef-a5b1-e9f314a768bd
       requestBody:
         required: true
         content:
@@ -61,19 +73,13 @@ paths:
                   cvv: "123"
       responses:
         '201':
-          description: Payment processed successfully
+          description: Payment created and queued for authorization
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PostPaymentResponse'
         '400':
           description: Invalid payment request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '502':
-          description: Acquiring bank simulator unavailable or did not respond in time
           content:
             application/json:
               schema:
@@ -85,7 +91,8 @@ paths:
         - Payments
       summary: Retrieve a payment
       description: |
-        Returns the details of a previously processed payment.
+        Returns the details of a payment, including `Init` while authorization
+        is pending and its final status after the worker completes.
 
         Card data is masked: only the last four digits are returned, never the
         full card number or CVV.
@@ -223,11 +230,12 @@ components:
 
     PaymentStatus:
       type: string
-      description: Result of the payment authorization.
+      description: Payment authorization lifecycle state.
       enum:
+        - Init
         - Authorized
         - Declined
-      example: Authorized
+      example: Init
 
     ErrorResponse:
       type: object

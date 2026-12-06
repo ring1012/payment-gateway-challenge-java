@@ -1,32 +1,47 @@
 package com.checkout.payment.gateway.controller;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.checkout.payment.gateway.model.PaymentStatus;
-import com.checkout.payment.gateway.exception.BankSimulatorException;
+import com.checkout.payment.gateway.bank.model.BankPaymentRequest;
 import com.checkout.payment.gateway.bank.model.BankPaymentResponse;
+import com.checkout.payment.gateway.exception.BankSimulatorException;
+import com.checkout.payment.gateway.model.PaymentStatus;
 import com.checkout.payment.gateway.model.PostPaymentRequest;
 import com.checkout.payment.gateway.model.PostPaymentResponse;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.checkout.payment.gateway.repository.PaymentEntity;
 import com.checkout.payment.gateway.repository.PaymentEntityMapper;
 import com.checkout.payment.gateway.repository.PaymentsRepository;
+import com.checkout.payment.gateway.repository.OutboxTask;
 import com.checkout.payment.gateway.service.BankSimulatorClient;
+import com.checkout.payment.gateway.service.PaymentOutboxProcessor;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import java.time.YearMonth;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -47,6 +62,12 @@ class PaymentGatewayControllerTest {
   private PaymentsRepository paymentsRepository;
 
   @Autowired
+  private JdbcTemplate jdbcTemplate;
+
+  @Autowired
+  private PaymentOutboxProcessor paymentOutboxProcessor;
+
+  @Autowired
   private PaymentEntityMapper paymentEntityMapper;
 
   @MockBean
@@ -57,6 +78,16 @@ class PaymentGatewayControllerTest {
 
   @Autowired
   private MeterRegistry meterRegistry;
+
+  /**
+   * Removes persisted rows so each HTTP scenario starts with an empty database.
+   */
+  @BeforeEach
+  void clearPayments() {
+    jdbcTemplate.update("DELETE FROM payment_outbox");
+    jdbcTemplate.update("DELETE FROM payments");
+    when(bankSimulatorClient.toBankRequest(any(PostPaymentRequest.class))).thenCallRealMethod();
+  }
 
   /**
    * Verifies that an existing payment is returned by its identifier.
@@ -74,7 +105,10 @@ class PaymentGatewayControllerTest {
     payment.setExpiryYear(2024);
     payment.setCardNumberLastFour(4321);
 
-    paymentsRepository.add(paymentEntityMapper.toEntity(payment));
+    PaymentEntity entity = paymentEntityMapper.toEntity(payment);
+    entity.setIdempotencyKey("seed-" + payment.getId());
+    entity.setEncryptedCardNumber("encrypted-seed-card");
+    paymentsRepository.add(entity);
 
     mvc.perform(MockMvcRequestBuilders.get("/payment/" + payment.getId()))
         .andExpect(status().isOk())
@@ -114,30 +148,36 @@ class PaymentGatewayControllerTest {
   }
 
   /**
-   * Verifies that an authorized payment is stored and returned with 201.
+   * Verifies that a valid payment is durably queued and returned in its initial state.
    *
    * @throws Exception when the request cannot be performed
    */
   @Test
-  void whenPaymentIsAuthorizedThen201AndPaymentAreReturned() throws Exception {
-    BankPaymentResponse bankResponse = new BankPaymentResponse();
-    bankResponse.setAuthorized(true);
-    bankResponse.setAuthorizationCode("authorization-code");
-    when(bankSimulatorClient.authorize(any(PostPaymentRequest.class))).thenReturn(bankResponse);
-
+  void whenPaymentIsSubmittedThen201AndInitialPaymentAreReturned() throws Exception {
     mvc.perform(MockMvcRequestBuilders.post("/payment")
             .contentType(MediaType.APPLICATION_JSON)
+            .header("Idempotency-Key", UUID.randomUUID().toString())
             .content(validRequestJson()))
         .andExpect(status().isCreated())
         .andExpect(jsonPath("$.id").isNotEmpty())
-        .andExpect(jsonPath("$.status").value("Authorized"))
+        .andExpect(jsonPath("$.status").value("Init"))
         .andExpect(jsonPath("$.cardNumberLastFour").value(8877))
         .andExpect(jsonPath("$.currency").value("GBP"))
         .andExpect(jsonPath("$.amount").value(100));
+    String encryptedCard = jdbcTemplate.queryForObject(
+        "SELECT encrypted_card_number FROM payment_outbox", String.class);
+    String encryptedCvv = jdbcTemplate.queryForObject(
+        "SELECT encrypted_cvv FROM payment_outbox", String.class);
+    String paymentCard = jdbcTemplate.queryForObject(
+        "SELECT encrypted_card_number FROM payments", String.class);
+    assertThat(encryptedCard).doesNotContain("2222405343248877");
+    assertThat(encryptedCvv).doesNotContain("123");
+    assertThat(paymentCard).doesNotContain("2222405343248877");
+    verify(bankSimulatorClient, never()).authorize(any(BankPaymentRequest.class));
   }
 
   /**
-   * Verifies that a payment created through POST can be retrieved through GET.
+   * Verifies that a queued payment transitions from Init to Authorized after the worker runs.
    *
    * @throws Exception when the requests cannot be performed
    */
@@ -146,16 +186,23 @@ class PaymentGatewayControllerTest {
     BankPaymentResponse bankResponse = new BankPaymentResponse();
     bankResponse.setAuthorized(true);
     bankResponse.setAuthorizationCode("authorization-code");
-    when(bankSimulatorClient.authorize(any(PostPaymentRequest.class))).thenReturn(bankResponse);
-
     MvcResult createResult = mvc.perform(MockMvcRequestBuilders.post("/payment")
             .contentType(MediaType.APPLICATION_JSON)
+            .header("Idempotency-Key", UUID.randomUUID().toString())
             .content(validRequestJson()))
         .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.status").value("Init"))
         .andReturn();
 
     String id = objectMapper.readTree(createResult.getResponse().getContentAsString())
         .get("id").asText();
+
+    jdbcTemplate.update(
+        "UPDATE payment_outbox SET status = 'PROCESSING', lease_until = ?, lease_token = ? "
+            + "WHERE payment_id = ?",
+        LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1), UUID.randomUUID().toString(), id);
+    doReturn(bankResponse).when(bankSimulatorClient).authorize(any(BankPaymentRequest.class));
+    paymentOutboxProcessor.poll();
 
     mvc.perform(MockMvcRequestBuilders.get("/payment/" + id))
         .andExpect(status().isOk())
@@ -164,6 +211,12 @@ class PaymentGatewayControllerTest {
         .andExpect(jsonPath("$.cardNumberLastFour").value(8877))
         .andExpect(jsonPath("$.currency").value("GBP"))
         .andExpect(jsonPath("$.amount").value(100));
+    assertThat(jdbcTemplate.queryForObject(
+        "SELECT status FROM payment_outbox", String.class)).isEqualTo("COMPLETED");
+    assertThat(jdbcTemplate.queryForObject(
+        "SELECT encrypted_card_number FROM payment_outbox", String.class)).isEmpty();
+    assertThat(jdbcTemplate.queryForObject(
+        "SELECT encrypted_cvv FROM payment_outbox", String.class)).isEmpty();
   }
 
   /**
@@ -175,6 +228,7 @@ class PaymentGatewayControllerTest {
   void whenPaymentRequestIsInvalidThen400IsReturnedAndBankIsNotCalled() throws Exception {
     mvc.perform(MockMvcRequestBuilders.post("/payment")
             .contentType(MediaType.APPLICATION_JSON)
+            .header("Idempotency-Key", UUID.randomUUID().toString())
             .content("""
                 {
                   "card_number": "123",
@@ -211,6 +265,7 @@ class PaymentGatewayControllerTest {
 
     mvc.perform(MockMvcRequestBuilders.post("/payment")
             .contentType(MediaType.APPLICATION_JSON)
+            .header("Idempotency-Key", UUID.randomUUID().toString())
             .content(requestBody))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.message").value("Invalid request body"));
@@ -219,20 +274,105 @@ class PaymentGatewayControllerTest {
   }
 
   /**
-   * Verifies that a bank simulator failure returns 502.
+   * Verifies that an unavailable bank leaves a durable payment queued for retry.
    *
    * @throws Exception when the request cannot be performed
    */
   @Test
-  void whenBankSimulatorFailsThen502IsReturned() throws Exception {
-    when(bankSimulatorClient.authorize(any(PostPaymentRequest.class)))
-        .thenThrow(new BankSimulatorException("Bank simulator is unavailable"));
+  void whenBankSimulatorFailsThenPaymentRemainsQueuedForRetry() throws Exception {
+    doThrow(new BankSimulatorException("Bank simulator is unavailable"))
+        .when(bankSimulatorClient).authorize(any(BankPaymentRequest.class));
 
     mvc.perform(MockMvcRequestBuilders.post("/payment")
             .contentType(MediaType.APPLICATION_JSON)
+            .header("Idempotency-Key", UUID.randomUUID().toString())
             .content(validRequestJson()))
-        .andExpect(status().isBadGateway())
-        .andExpect(jsonPath("$.message").value("Bank simulator is unavailable"));
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.status").value("Init"));
+    paymentOutboxProcessor.poll();
+
+    assertThat(jdbcTemplate.queryForObject(
+        "SELECT status FROM payment_outbox", String.class)).isEqualTo("PENDING");
+    assertThat(jdbcTemplate.queryForObject(
+        "SELECT status FROM payments", String.class)).isEqualTo("INIT");
+  }
+
+  /**
+   * Verifies that reusing a request key returns the original payment and outbox task.
+   *
+   * @throws Exception when a request cannot be performed
+   */
+  @Test
+  void whenIdempotencyKeyIsReusedThenOnlyOnePaymentAndTaskExist() throws Exception {
+    String idempotencyKey = UUID.randomUUID().toString();
+    String firstResponse = mvc.perform(MockMvcRequestBuilders.post("/payment")
+            .contentType(MediaType.APPLICATION_JSON)
+            .header("Idempotency-Key", idempotencyKey)
+            .content(validRequestJson()))
+        .andExpect(status().isCreated())
+        .andReturn().getResponse().getContentAsString();
+
+    String repeatedResponse = mvc.perform(MockMvcRequestBuilders.post("/payment")
+            .contentType(MediaType.APPLICATION_JSON)
+            .header("Idempotency-Key", idempotencyKey)
+            .content(validRequestJson()))
+        .andExpect(status().isCreated())
+        .andReturn().getResponse().getContentAsString();
+
+    assertThat(objectMapper.readTree(repeatedResponse).get("id").asText())
+        .isEqualTo(objectMapper.readTree(firstResponse).get("id").asText());
+    assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM payments", Integer.class))
+        .isEqualTo(1);
+    assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM payment_outbox", Integer.class))
+        .isEqualTo(1);
+  }
+
+  /**
+   * Verifies that a request without the required idempotency header is rejected.
+   *
+   * @throws Exception when the request cannot be performed
+   */
+  @Test
+  void whenIdempotencyKeyIsMissingThen400IsReturnedWithoutPersistence() throws Exception {
+    mvc.perform(MockMvcRequestBuilders.post("/payment")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(validRequestJson()))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.message").value("Idempotency-Key header is required"));
+
+    assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM payments", Integer.class))
+        .isEqualTo(0);
+  }
+
+  /**
+   * Verifies that an outbox insert failure rolls back the payment insert in the same transaction.
+   */
+  @Test
+  void whenOutboxInsertFailsThenPaymentInsertIsRolledBack() {
+    PaymentEntity payment = new PaymentEntity();
+    payment.setId(UUID.randomUUID());
+    payment.setStatus("INIT");
+    payment.setCardNumberLastFour(8877);
+    payment.setExpiryMonth(12);
+    payment.setExpiryYear(2030);
+    payment.setCurrency("GBP");
+    payment.setAmount(100);
+    payment.setIdempotencyKey(UUID.randomUUID().toString());
+    payment.setEncryptedCardNumber("encrypted-card");
+
+    OutboxTask outboxTask = new OutboxTask();
+    outboxTask.setPaymentId(payment.getId());
+    outboxTask.setEncryptedCardNumber("encrypted-card");
+    outboxTask.setExpiryDate("12/2030");
+    outboxTask.setCurrency("GBP");
+    outboxTask.setAmount(100);
+
+    assertThatThrownBy(() -> paymentsRepository.addWithOutbox(payment, outboxTask))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM payments", Integer.class))
+        .isZero();
+    assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM payment_outbox", Integer.class))
+        .isZero();
   }
 
   /**

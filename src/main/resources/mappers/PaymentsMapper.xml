@@ -12,24 +12,43 @@
     <result property="expiryYear" column="expiry_year"/>
     <result property="currency" column="currency"/>
     <result property="amount" column="amount"/>
+    <result property="idempotencyKey" column="idempotency_key"/>
+    <result property="encryptedCardNumber" column="encrypted_card_number"/>
   </resultMap>
 
   <insert id="insert">
     INSERT INTO payments (id, status, card_number_last_four, expiry_month, expiry_year, currency,
-                          amount)
+                          amount, idempotency_key, encrypted_card_number)
     VALUES (#{payment.id,typeHandler=com.checkout.payment.gateway.typehandler.UuidTypeHandler},
             #{payment.status},
             #{payment.cardNumberLastFour},
             #{payment.expiryMonth},
             #{payment.expiryYear},
             #{payment.currency},
-            #{payment.amount})
+            #{payment.amount},
+            #{payment.idempotencyKey},
+            #{payment.encryptedCardNumber})
   </insert>
 
   <select id="findById" resultMap="PaymentResultMap">
-    SELECT id, status, card_number_last_four, expiry_month, expiry_year, currency, amount
+    SELECT id, status, card_number_last_four, expiry_month, expiry_year, currency, amount,
+           idempotency_key, encrypted_card_number
     FROM payments
     WHERE id = #{id,typeHandler=com.checkout.payment.gateway.typehandler.UuidTypeHandler}
   </select>
+
+  <select id="findByIdempotencyKey" resultMap="PaymentResultMap">
+    SELECT id, status, card_number_last_four, expiry_month, expiry_year, currency, amount,
+           idempotency_key, encrypted_card_number
+    FROM payments
+    WHERE idempotency_key = #{idempotencyKey}
+  </select>
+
+  <update id="updateStatus">
+    UPDATE payments
+    SET status = #{status}
+    WHERE id = #{id,typeHandler=com.checkout.payment.gateway.typehandler.UuidTypeHandler}
+      AND status = 'INIT'
+  </update>
 
 </mapper>

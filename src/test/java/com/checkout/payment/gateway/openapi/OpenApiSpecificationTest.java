@@ -56,7 +56,25 @@ class OpenApiSpecificationTest {
     assertThat(asMap(asMap(response.get("properties")).get("status")).get("$ref"))
         .isEqualTo("#/components/schemas/PaymentStatus");
     assertThat(asMap(schemas.get("PaymentStatus")).get("enum"))
-        .isEqualTo(List.of("Authorized", "Declined"));
+        .isEqualTo(List.of("Init", "Authorized", "Declined"));
+  }
+
+  /**
+   * Verifies that payment creation requires an idempotency key.
+   */
+  @Test
+  void openApiSpecification_requiresIdempotencyKeyForPaymentCreation() {
+    Map<String, Object> post = asMap(asMap(asMap(loadSpecification().get("paths"))
+        .get("/payment")).get("post"));
+
+    Map<String, Object> parameter = asMap(((List<?>) post.get("parameters")).get(0));
+    assertThat(parameter.get("name")).isEqualTo("Idempotency-Key");
+    assertThat(parameter.get("in")).isEqualTo("header");
+    assertThat(parameter.get("required")).isEqualTo(true);
+
+    Map<String, Object> responses = asMap(post.get("responses"));
+    assertThat(responses).containsKeys("201", "400");
+    assertThat(responses).doesNotContainKey("502");
   }
 
   /**

@@ -3,19 +3,23 @@ package com.checkout.payment.gateway.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.doThrow;
 
 import com.checkout.payment.gateway.model.PaymentStatus;
-import com.checkout.payment.gateway.exception.BankSimulatorException;
 import com.checkout.payment.gateway.exception.EventProcessingException;
 import com.checkout.payment.gateway.exception.InvalidPaymentRequestException;
-import com.checkout.payment.gateway.bank.model.BankPaymentResponse;
+import com.checkout.payment.gateway.bank.model.BankPaymentRequest;
 import com.checkout.payment.gateway.model.PostPaymentRequest;
 import com.checkout.payment.gateway.model.PostPaymentResponse;
 import com.checkout.payment.gateway.repository.PaymentEntity;
 import com.checkout.payment.gateway.repository.PaymentEntityMapperImpl;
+import com.checkout.payment.gateway.repository.OutboxTask;
 import com.checkout.payment.gateway.repository.PaymentsRepository;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.YearMonth;
@@ -27,6 +31,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DuplicateKeyException;
 
 /**
  * Unit tests for the payment processing service.
@@ -40,6 +45,9 @@ class PaymentGatewayServiceTest {
   @Mock
   private BankSimulatorClient bankSimulatorClient;
 
+  @Mock
+  private OutboxPayloadCipher outboxPayloadCipher;
+
   private SimpleMeterRegistry meterRegistry;
   private PaymentGatewayService paymentGatewayService;
 
@@ -47,43 +55,77 @@ class PaymentGatewayServiceTest {
   void setUp() {
     meterRegistry = new SimpleMeterRegistry();
     paymentGatewayService = new PaymentGatewayService(paymentsRepository, bankSimulatorClient,
-        meterRegistry, new PaymentEntityMapperImpl());
+        meterRegistry, new PaymentEntityMapperImpl(), outboxPayloadCipher);
   }
 
   /**
-   * Verifies that an authorized bank response produces an authorized payment.
+   * Verifies that a valid request is stored in the initial state with its outbox task.
    */
   @Test
-  void processPayment_whenBankAuthorizes_returnsAuthorizedPayment() {
+  void processPayment_whenRequestIsValid_returnsInitialPayment() {
+    stubBankRequestEncryption();
     PostPaymentRequest request = validRequest();
-    when(bankSimulatorClient.authorize(request)).thenReturn(bankResponse(true));
 
-    PostPaymentResponse payment = paymentGatewayService.processPayment(request);
+    PostPaymentResponse payment = paymentGatewayService.processPayment(request, "request-key-1");
 
     assertThat(payment.getId()).isNotNull();
-    assertThat(payment.getStatus()).isEqualTo(PaymentStatus.AUTHORIZED);
+    assertThat(payment.getStatus()).isEqualTo(PaymentStatus.INIT);
     assertThat(payment.getCardNumberLastFour()).isEqualTo(8877);
     assertThat(payment.getExpiryMonth()).isEqualTo(request.getExpiryMonth());
     assertThat(payment.getExpiryYear()).isEqualTo(request.getExpiryYear());
     assertThat(payment.getCurrency()).isEqualTo("GBP");
     assertThat(payment.getAmount()).isEqualTo(100);
-    assertThat(meterRegistry.counter("payment.process.outcome", "outcome", "authorized").count())
+    assertThat(meterRegistry.counter("payment.process.outcome", "outcome", "init").count())
         .isEqualTo(1.0);
-    verify(paymentsRepository).add(any(PaymentEntity.class));
+    verify(paymentsRepository).addWithOutbox(any(PaymentEntity.class), any(OutboxTask.class));
+    verify(bankSimulatorClient, never()).authorize(any(BankPaymentRequest.class));
   }
 
   /**
-   * Verifies that a declined bank response produces a declined payment.
+   * Verifies that a repeated idempotency key returns its existing payment without a second task.
    */
   @Test
-  void processPayment_whenBankDeclines_returnsDeclinedPayment() {
+  void processPayment_whenKeyAlreadyExists_returnsExistingPayment() {
     PostPaymentRequest request = validRequest();
-    when(bankSimulatorClient.authorize(request)).thenReturn(bankResponse(false));
+    PaymentEntity existing = new PaymentEntity();
+    existing.setId(UUID.randomUUID());
+    existing.setStatus("INIT");
+    existing.setCardNumberLastFour(8877);
+    existing.setExpiryMonth(request.getExpiryMonth());
+    existing.setExpiryYear(request.getExpiryYear());
+    existing.setCurrency("GBP");
+    existing.setAmount(100);
+    when(paymentsRepository.getByIdempotencyKey("request-key-2"))
+        .thenReturn(Optional.of(existing));
 
-    PostPaymentResponse payment = paymentGatewayService.processPayment(request);
+    PostPaymentResponse payment = paymentGatewayService.processPayment(request, "request-key-2");
 
-    assertThat(payment.getStatus()).isEqualTo(PaymentStatus.DECLINED);
-    verify(paymentsRepository).add(any(PaymentEntity.class));
+    assertThat(payment.getId()).isEqualTo(existing.getId());
+    assertThat(payment.getStatus()).isEqualTo(PaymentStatus.INIT);
+    verify(paymentsRepository).getByIdempotencyKey("request-key-2");
+    verifyNoInteractions(outboxPayloadCipher);
+  }
+
+  /**
+   * Verifies that a concurrent insert race returns the payment created by the winning request.
+   */
+  @Test
+  void processPayment_whenConcurrentInsertWins_returnsWinningPayment() {
+    stubBankRequestEncryption();
+    PostPaymentRequest request = validRequest();
+    PaymentEntity existing = new PaymentEntity();
+    existing.setId(UUID.randomUUID());
+    existing.setStatus("INIT");
+    when(paymentsRepository.getByIdempotencyKey("request-key-race"))
+        .thenReturn(Optional.empty(), Optional.of(existing));
+    doThrow(new DuplicateKeyException("duplicate idempotency key"))
+        .when(paymentsRepository).addWithOutbox(any(PaymentEntity.class), any(OutboxTask.class));
+
+    PostPaymentResponse payment =
+        paymentGatewayService.processPayment(request, "request-key-race");
+
+    assertThat(payment.getId()).isEqualTo(existing.getId());
+    verify(paymentsRepository, times(2)).getByIdempotencyKey("request-key-race");
   }
 
   /**
@@ -95,7 +137,7 @@ class PaymentGatewayServiceTest {
     request.setExpiryMonth(1);
     request.setExpiryYear(YearMonth.now().minusYears(1).getYear());
 
-    assertThatThrownBy(() -> paymentGatewayService.processPayment(request))
+    assertThatThrownBy(() -> paymentGatewayService.processPayment(request, "request-key-expired"))
         .isInstanceOf(InvalidPaymentRequestException.class)
         .hasMessage("card has expired");
 
@@ -110,7 +152,7 @@ class PaymentGatewayServiceTest {
     PostPaymentRequest request = validRequest();
     request.setCurrency("ZZZ");
 
-    assertThatThrownBy(() -> paymentGatewayService.processPayment(request))
+    assertThatThrownBy(() -> paymentGatewayService.processPayment(request, "request-key-currency"))
         .isInstanceOf(InvalidPaymentRequestException.class)
         .hasMessage("currency must be a valid ISO 4217 currency code");
 
@@ -118,38 +160,34 @@ class PaymentGatewayServiceTest {
   }
 
   /**
-   * Verifies that any payable ISO 4217 currency is accepted, including
-   * currencies without decimal places.
+   * Verifies that a missing idempotency key is rejected before persistence or bank preparation.
    */
   @Test
-  void processPayment_whenCurrencyHasNoDecimalPlaces_returnsPayment() {
-    PostPaymentRequest request = validRequest();
-    request.setCurrency("JPY");
-    request.setAmount(100);
-    when(bankSimulatorClient.authorize(request)).thenReturn(bankResponse(true));
+  void processPayment_whenIdempotencyKeyIsMissing_rejectsRequest() {
+    assertThatThrownBy(() -> paymentGatewayService.processPayment(validRequest(), " "))
+        .isInstanceOf(InvalidPaymentRequestException.class)
+        .hasMessage("Idempotency-Key header is required");
 
-    PostPaymentResponse payment = paymentGatewayService.processPayment(request);
-
-    assertThat(payment.getStatus()).isEqualTo(PaymentStatus.AUTHORIZED);
-    assertThat(payment.getCurrency()).isEqualTo("JPY");
-    assertThat(payment.getAmount()).isEqualTo(100);
-    verify(paymentsRepository).add(any(PaymentEntity.class));
+    verifyNoInteractions(paymentsRepository);
+    verifyNoInteractions(bankSimulatorClient, outboxPayloadCipher);
   }
 
   /**
-   * Verifies that a bank simulator failure is propagated and nothing is stored.
+   * Verifies that a valid zero-decimal currency is queued without being converted.
    */
   @Test
-  void processPayment_whenBankSimulatorFails_throwsBankSimulatorException() {
+  void processPayment_whenCurrencyHasNoDecimalPlaces_returnsPayment() {
+    stubBankRequestEncryption();
     PostPaymentRequest request = validRequest();
-    when(bankSimulatorClient.authorize(request))
-        .thenThrow(new BankSimulatorException("Bank simulator is unavailable"));
+    request.setCurrency("JPY");
+    request.setAmount(100);
 
-    assertThatThrownBy(() -> paymentGatewayService.processPayment(request))
-        .isInstanceOf(BankSimulatorException.class)
-        .hasMessage("Bank simulator is unavailable");
+    PostPaymentResponse payment = paymentGatewayService.processPayment(request, "request-key-jpy");
 
-    verifyNoInteractions(paymentsRepository);
+    assertThat(payment.getStatus()).isEqualTo(PaymentStatus.INIT);
+    assertThat(payment.getCurrency()).isEqualTo("JPY");
+    assertThat(payment.getAmount()).isEqualTo(100);
+    verify(paymentsRepository).addWithOutbox(any(PaymentEntity.class), any(OutboxTask.class));
   }
 
   /**
@@ -157,19 +195,20 @@ class PaymentGatewayServiceTest {
    */
   @Test
   void processPayment_persistsEntityWithoutFullCardNumber() {
+    stubBankRequestEncryption();
     PostPaymentRequest request = validRequest();
-    when(bankSimulatorClient.authorize(request)).thenReturn(bankResponse(true));
-
-    paymentGatewayService.processPayment(request);
+    paymentGatewayService.processPayment(request, "request-key-persist");
 
     ArgumentCaptor<PaymentEntity> captor = ArgumentCaptor.forClass(PaymentEntity.class);
-    verify(paymentsRepository).add(captor.capture());
+    verify(paymentsRepository).addWithOutbox(captor.capture(), any(OutboxTask.class));
     PaymentEntity entity = captor.getValue();
     assertThat(entity.getId()).isNotNull();
-    assertThat(entity.getStatus()).isEqualTo("AUTHORIZED");
+    assertThat(entity.getStatus()).isEqualTo("INIT");
     assertThat(entity.getCardNumberLastFour()).isEqualTo(8877);
     assertThat(entity.getCurrency()).isEqualTo("GBP");
     assertThat(entity.getAmount()).isEqualTo(100);
+    assertThat(entity.getIdempotencyKey()).isEqualTo("request-key-persist");
+    assertThat(entity.getEncryptedCardNumber()).isEqualTo("encrypted-payload");
   }
 
   /**
@@ -227,15 +266,12 @@ class PaymentGatewayServiceTest {
   }
 
   /**
-   * Creates a bank response with the requested authorization result.
-   *
-   * @param authorized whether the bank authorized the payment
-   * @return the bank response
+   * Stubs request mapping and encryption for tests that create a new outbox task.
    */
-  private BankPaymentResponse bankResponse(boolean authorized) {
-    BankPaymentResponse response = new BankPaymentResponse();
-    response.setAuthorized(authorized);
-    response.setAuthorizationCode("authorization-code");
-    return response;
+  private void stubBankRequestEncryption() {
+    when(bankSimulatorClient.toBankRequest(any(PostPaymentRequest.class)))
+        .thenReturn(new BankPaymentRequest());
+    when(outboxPayloadCipher.encrypt(anyString())).thenReturn("encrypted-payload");
   }
+
 }

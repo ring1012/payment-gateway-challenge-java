@@ -31,7 +31,7 @@ All metrics include the common tag `application=payment-gateway`.
 - `payment.api.requests` (counter): request count, recorded for all API responses including validation and parsing failures.
 - `payment.api.request.duration` (timer): request latency, recorded for all API responses including validation and parsing failures.
 
-Tags: `method` (`POST`/`GET`), `path` (`/payment`, `/payment/{id}`), `status` (`200/201/400/404/502/500`), `outcome` (`success`/`error`).
+Tags: `method` (`POST`/`GET`), `path` (`/payment`, `/payment/{id}`), `status` (`200/201/400/404/500`), `outcome` (`success`/`error`).
 
 `payment.api.request.duration` is exported as a Prometheus histogram with SLO bucket boundaries of 50ms, 100ms, 250ms, 500ms, 1s, 2s, and 5s (configured in `application.properties`). The Grafana p95 panel therefore uses `histogram_quantile(... _bucket)`. Without this configuration Micrometer publishes a plain summary (`_count`/`_sum`/`_max`) and the panel has no data.
 
@@ -41,10 +41,11 @@ Tags: `method` (`POST`/`GET`), `path` (`/payment`, `/payment/{id}`), `status` (`
 
 - `payment.process.duration` (timer): time spent handling payment processing logic.
 - `payment.process.outcome` (counter, tagged by `outcome`):
+  - `init` - payment and outbox row were durably created
   - `authorized` - bank approved the payment
   - `declined` - bank declined the payment
   - `rejected` - request failed business validation (not sent to bank)
-  - `error` - unexpected/bank/infrastructure error during processing
+  - `bank-error` - an outbox attempt failed and was scheduled for retry
 
 ## Logs
 
@@ -52,8 +53,8 @@ The service uses SLF4J (`LoggerFactory`) with structured, contextual messages:
 
 - Controller/service logs include payment id and status on successful processing.
 - Validation failures are logged at debug level with the reason.
-- Bank simulator connectivity/timeouts are logged as warnings.
-- Sensitive data is **not logged**: full card number and CVV are never written to logs or stored; only last 4 digits are persisted/returned.
+- Bank simulator connectivity/timeouts are logged as warnings and include the payment ID for retry investigation.
+- Sensitive data is **not logged**: full card number and CVV are never written to logs or stored in plaintext; only last 4 digits are returned. The payment table retains an AES-GCM-encrypted card number, and the outbox stores encrypted card number and CVV in separate fields until completion.
 
 Recommended production practice (next step): emit JSON logs (e.g. Logback encoder) and ship to a log aggregator (ELK/Loki) with correlation/request IDs.
 

@@ -61,6 +61,10 @@ wait_until_ready() {
 
 start_stack() {
   require_docker
+  if [[ -z "${PAYMENT_OUTBOX_ENCRYPTION_KEY:-}" ]] \
+      && ! grep -Eq '^PAYMENT_OUTBOX_ENCRYPTION_KEY=.+$' .env 2>/dev/null; then
+    die "Set PAYMENT_OUTBOX_ENCRYPTION_KEY in the environment or a private .env file"
+  fi
   ensure_data_dir
 
   log "Building ${GATEWAY_SERVICE} from the current working tree"

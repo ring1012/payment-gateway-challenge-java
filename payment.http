@@ -2,6 +2,7 @@
 
 ### Process a payment (authorized: card number ends with an odd digit)
 POST {{baseUrl}}/payment
+Idempotency-Key: 6fdb07fd-8ea1-45b1-a9cd-6d3c03a15a4f
 Content-Type: application/json
 
 {
@@ -15,6 +16,7 @@ Content-Type: application/json
 
 ### Process a payment (declined: card number ends with an even digit)
 POST {{baseUrl}}/payment
+Idempotency-Key: c0d79316-f736-459a-9bcb-0e105121f349
 Content-Type: application/json
 
 {
@@ -28,6 +30,7 @@ Content-Type: application/json
 
 ### Process a payment (rejected: invalid card number)
 POST {{baseUrl}}/payment
+Idempotency-Key: 32a7de0b-9a14-47fb-9436-a6ef019b1b8c
 Content-Type: application/json
 
 {

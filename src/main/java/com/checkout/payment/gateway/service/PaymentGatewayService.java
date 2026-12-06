@@ -1,14 +1,15 @@
 package com.checkout.payment.gateway.service;
 
-import com.checkout.payment.gateway.exception.BankSimulatorException;
 import com.checkout.payment.gateway.exception.EventProcessingException;
 import com.checkout.payment.gateway.exception.InvalidPaymentRequestException;
-import com.checkout.payment.gateway.bank.model.BankPaymentResponse;
+import com.checkout.payment.gateway.bank.model.BankPaymentRequest;
 import com.checkout.payment.gateway.currency.CurrencySupport;
 import com.checkout.payment.gateway.model.PaymentStatus;
 import com.checkout.payment.gateway.model.PostPaymentRequest;
 import com.checkout.payment.gateway.model.PostPaymentResponse;
 import com.checkout.payment.gateway.repository.PaymentEntityMapper;
+import com.checkout.payment.gateway.repository.PaymentEntity;
+import com.checkout.payment.gateway.repository.OutboxTask;
 import com.checkout.payment.gateway.repository.PaymentsRepository;
 import com.neovisionaries.i18n.CurrencyCode;
 import io.micrometer.core.instrument.Counter;
@@ -18,6 +19,7 @@ import java.time.YearMonth;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
 /**
@@ -32,6 +34,7 @@ public class PaymentGatewayService {
   private final BankSimulatorClient bankSimulatorClient;
   private final MeterRegistry meterRegistry;
   private final PaymentEntityMapper paymentEntityMapper;
+  private final OutboxPayloadCipher outboxPayloadCipher;
   private final Timer processPaymentTimer;
 
   /**
@@ -41,15 +44,18 @@ public class PaymentGatewayService {
    * @param bankSimulatorClient the acquiring bank client
    * @param meterRegistry the metrics registry
    * @param paymentEntityMapper the generated API/persistence model mapper
+   * @param outboxPayloadCipher encrypts the request retained for retry
    */
   public PaymentGatewayService(PaymentsRepository paymentsRepository,
       BankSimulatorClient bankSimulatorClient,
       MeterRegistry meterRegistry,
-      PaymentEntityMapper paymentEntityMapper) {
+      PaymentEntityMapper paymentEntityMapper,
+      OutboxPayloadCipher outboxPayloadCipher) {
     this.paymentsRepository = paymentsRepository;
     this.bankSimulatorClient = bankSimulatorClient;
     this.meterRegistry = meterRegistry;
     this.paymentEntityMapper = paymentEntityMapper;
+    this.outboxPayloadCipher = outboxPayloadCipher;
     this.processPaymentTimer = Timer.builder("payment.process.duration")
         .description("Time spent processing a payment request")
         .register(meterRegistry);
@@ -70,47 +76,108 @@ public class PaymentGatewayService {
   }
 
   /**
-   * Validates, authorizes and stores a card payment.
+   * Validates and atomically records an initial payment and its bank authorization task.
    *
    * @param paymentRequest the merchant payment request
-   * @return the processed payment
+   * @param idempotencyKey the merchant key that makes request retries safe
+   * @return the initial payment, or the payment previously created for this key
    * @throws InvalidPaymentRequestException when the request fails business validation
-   * @throws BankSimulatorException when the bank simulator is unavailable or fails
    */
-  public PostPaymentResponse processPayment(PostPaymentRequest paymentRequest) {
+  public PostPaymentResponse processPayment(PostPaymentRequest paymentRequest,
+      String idempotencyKey) {
     return processPaymentTimer.record(() -> {
+      CurrencyCode currency;
       try {
-        CurrencyCode currency = validateBusinessRules(paymentRequest);
-
-        BankPaymentResponse bankResponse = bankSimulatorClient.authorize(paymentRequest);
-        PaymentStatus status = Boolean.TRUE.equals(bankResponse.getAuthorized())
-            ? PaymentStatus.AUTHORIZED
-            : PaymentStatus.DECLINED;
-
-        PostPaymentResponse payment = new PostPaymentResponse();
-        payment.setId(UUID.randomUUID());
-        payment.setStatus(status);
-        payment.setCardNumberLastFour(extractLastFourDigits(paymentRequest.getCardNumber()));
-        payment.setExpiryMonth(paymentRequest.getExpiryMonth());
-        payment.setExpiryYear(paymentRequest.getExpiryYear());
-        payment.setCurrency(paymentRequest.getCurrency());
-        payment.setAmount(paymentRequest.getAmount());
-
-        paymentsRepository.add(paymentEntityMapper.toEntity(payment));
-        recordOutcome(status.getValue().toLowerCase());
-        LOG.info("Payment {} processed with status {} amount={} {} ({} minor units)",
-            payment.getId(), status,
-            CurrencySupport.toMajorUnits(payment.getAmount(), currency).toPlainString(),
-            currency.name(), payment.getAmount());
-        return payment;
+        currency = validateBusinessRules(paymentRequest);
+        validateIdempotencyKey(idempotencyKey);
       } catch (InvalidPaymentRequestException ex) {
         recordOutcome("rejected");
         throw ex;
-      } catch (BankSimulatorException ex) {
-        recordOutcome("bank-error");
-        throw ex;
       }
+
+      var existing = paymentsRepository.getByIdempotencyKey(idempotencyKey);
+      if (existing.isPresent()) {
+        return paymentEntityMapper.toResponse(existing.get());
+      }
+
+      PaymentEntity entity = createInitialPayment(paymentRequest, idempotencyKey);
+      BankPaymentRequest bankRequest = bankSimulatorClient.toBankRequest(paymentRequest);
+      entity.setEncryptedCardNumber(outboxPayloadCipher.encrypt(paymentRequest.getCardNumber()));
+      OutboxTask outboxTask = createOutboxTask(entity.getId(), bankRequest,
+          outboxPayloadCipher.encrypt(paymentRequest.getCvv()));
+      try {
+        paymentsRepository.addWithOutbox(entity, outboxTask);
+      } catch (DuplicateKeyException ex) {
+        return paymentsRepository.getByIdempotencyKey(idempotencyKey)
+            .map(paymentEntityMapper::toResponse)
+            .orElseThrow(() -> ex);
+      }
+
+      recordOutcome("init");
+      LOG.info("Payment {} accepted for authorization amount={} {} ({} minor units)",
+          entity.getId(),
+          CurrencySupport.toMajorUnits(entity.getAmount(), currency).toPlainString(),
+          currency.name(), entity.getAmount());
+      return paymentEntityMapper.toResponse(entity);
     });
+  }
+
+  /**
+   * Builds a durable bank request with separately encrypted card and CVV values.
+   *
+   * @param paymentId the associated payment identifier
+   * @param bankRequest the request mapped to the bank's contract
+   * @param encryptedCvv the encrypted card verification value
+   * @return the outbox task ready for atomic persistence
+   */
+  private OutboxTask createOutboxTask(UUID paymentId, BankPaymentRequest bankRequest,
+      String encryptedCvv) {
+    OutboxTask task = new OutboxTask();
+    task.setPaymentId(paymentId);
+    task.setEncryptedCardNumber(outboxPayloadCipher.encrypt(bankRequest.getCardNumber()));
+    task.setEncryptedCvv(encryptedCvv);
+    task.setExpiryDate(bankRequest.getExpiryDate());
+    task.setCurrency(bankRequest.getCurrency());
+    task.setAmount(bankRequest.getAmount());
+    task.setAttempts(0);
+    return task;
+  }
+
+  /**
+   * Builds the initial payment state without retaining unmasked card data.
+   *
+   * @param paymentRequest the validated merchant request
+   * @param idempotencyKey the unique merchant request key
+   * @return a payment entity ready for transactional persistence
+   */
+  private PaymentEntity createInitialPayment(PostPaymentRequest paymentRequest,
+      String idempotencyKey) {
+    PaymentEntity entity = new PaymentEntity();
+    entity.setId(UUID.randomUUID());
+    entity.setStatus(PaymentStatus.INIT.name());
+    entity.setCardNumberLastFour(extractLastFourDigits(paymentRequest.getCardNumber()));
+    entity.setExpiryMonth(paymentRequest.getExpiryMonth());
+    entity.setExpiryYear(paymentRequest.getExpiryYear());
+    entity.setCurrency(paymentRequest.getCurrency());
+    entity.setAmount(paymentRequest.getAmount());
+    entity.setIdempotencyKey(idempotencyKey);
+    return entity;
+  }
+
+  /**
+   * Ensures each payment submission has a bounded, non-empty idempotency key.
+   *
+   * @param idempotencyKey the merchant request header value
+   * @throws InvalidPaymentRequestException when the key is missing or too long
+   */
+  private void validateIdempotencyKey(String idempotencyKey) {
+    if (idempotencyKey == null || idempotencyKey.isBlank()) {
+      throw new InvalidPaymentRequestException("Idempotency-Key header is required");
+    }
+    if (idempotencyKey.length() > 128) {
+      throw new InvalidPaymentRequestException(
+          "Idempotency-Key must not exceed 128 characters");
+    }
   }
 
   /**
@@ -149,6 +216,11 @@ public class PaymentGatewayService {
     return Integer.parseInt(cardNumber.substring(cardNumber.length() - 4));
   }
 
+  /**
+   * Records a bounded payment processing outcome for operational monitoring.
+   *
+   * @param outcome the outcome label
+   */
   private void recordOutcome(String outcome) {
     Counter.builder("payment.process.outcome")
         .description("Payment processing outcomes")

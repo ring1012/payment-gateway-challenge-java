@@ -2,6 +2,7 @@ package com.checkout.payment.gateway.repository;
 
 import com.checkout.payment.gateway.model.PostPaymentResponse;
 import org.mapstruct.Mapper;
+import org.mapstruct.Mapping;
 
 /**
  * Declarative mapping between the generated merchant API model and the persistence entity.
@@ -19,7 +20,9 @@ public interface PaymentEntityMapper {
    * @param payment the API payment model
    * @return the persistence entity
    */
-  PaymentEntity toEntity(PostPaymentResponse payment);
+   @Mapping(target = "idempotencyKey", ignore = true)
+   @Mapping(target = "encryptedCardNumber", ignore = true)
+   PaymentEntity toEntity(PostPaymentResponse payment);
 
   /**
    * Maps a persistence entity to the API payment model.
