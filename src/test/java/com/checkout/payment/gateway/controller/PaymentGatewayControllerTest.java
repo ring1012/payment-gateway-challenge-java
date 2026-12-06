@@ -14,6 +14,7 @@ import com.checkout.payment.gateway.exception.BankSimulatorException;
 import com.checkout.payment.gateway.bank.model.BankPaymentResponse;
 import com.checkout.payment.gateway.model.PostPaymentRequest;
 import com.checkout.payment.gateway.model.PostPaymentResponse;
+import com.checkout.payment.gateway.repository.PaymentEntityMapper;
 import com.checkout.payment.gateway.repository.PaymentsRepository;
 import com.checkout.payment.gateway.service.BankSimulatorClient;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -45,6 +46,9 @@ class PaymentGatewayControllerTest {
   @Autowired
   private PaymentsRepository paymentsRepository;
 
+  @Autowired
+  private PaymentEntityMapper paymentEntityMapper;
+
   @MockBean
   private BankSimulatorClient bankSimulatorClient;
 
@@ -70,7 +74,7 @@ class PaymentGatewayControllerTest {
     payment.setExpiryYear(2024);
     payment.setCardNumberLastFour(4321);
 
-    paymentsRepository.add(payment);
+    paymentsRepository.add(paymentEntityMapper.toEntity(payment));
 
     mvc.perform(MockMvcRequestBuilders.get("/payment/" + payment.getId()))
         .andExpect(status().isOk())

@@ -15,7 +15,7 @@ Implement only two merchant endpoints:
 
 Outbound traffic calls only one bank simulator endpoint: `POST http://localhost:8080/payments`.
 
-Explicitly out of scope (not required by the task): refunds/voids/capture/partial payments, payment listing and pagination, merchant authentication and signing, idempotency keys, retries, circuit breakers, rate limiting, Webhooks/message queues, real banks, 3DS, Luhn validation, multi-currency conversion, and extra DTO/domain layer splits. Do not add these just to make the solution "more complete".
+Explicitly out of scope (not required by the task): refunds/voids/capture/partial payments, payment listing and pagination, merchant authentication and signing, idempotency keys, retries, circuit breakers, rate limiting, Webhooks/message queues, real banks, 3DS, Luhn validation, multi-currency conversion, and further DTO/domain layer splits beyond the persistence entity. Do not add these just to make the solution "more complete".
 
 ## 2. Project structure
 
@@ -24,7 +24,7 @@ src/main/resources/openapi/payment-gateway.yaml   Merchant API contract (single 
 src/main/resources/openapi/bank-simulator.yaml    Bank simulator contract
 src/main/java/.../controller                       HTTP layer
 src/main/java/.../service                          Business logic and bank calls
-src/main/java/.../repository + mapper + mappers/   Persistence
+src/main/java/.../repository + mapper + mappers/   Persistence (PaymentEntity + MapStruct mapper, MyBatis)
 src/main/resources/db/schema.sql                   Table creation (idempotent)
 src/main/resources/application*.properties         dev / production config
 docker-compose.yml + Dockerfile + deploy.sh        Container runtime
@@ -124,11 +124,12 @@ expiry_month, expiry_year, currency, amount
 
 ## 8. Code style
 
-- Java 17, Spring Boot 3.1.x, constructor injection; do not introduce Lombok, MapStruct, or new frameworks.
+- Java 17, Spring Boot 3.1.x, constructor injection; do not introduce Lombok or other new frameworks
+  beyond MapStruct, which is used for the persistence model mapping.
 - Every class and every method (including private methods) must have English Javadoc; describe "what/why",
   do not translate the code line by line. Inline comments are also in English.
-- Keep the existing layering: controller → service → repository/mapper. Do not split out use case, domain, or DTO mapping
-  layers for just two endpoints.
+- Keep the existing layering: controller → service → repository/mapper. Do not split out use-case or domain
+  layers; the persistence model (`PaymentEntity`) and its MapStruct mapper are the only extra mapping layer.
 - Use the existing exception types: `InvalidPaymentRequestException` (400), `EventProcessingException`
   (404), `BankSimulatorException` (502). The controller catches them and builds the `ErrorResponse`
   itself; do not reintroduce a global `@ControllerAdvice` for these.

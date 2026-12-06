@@ -7,7 +7,7 @@ The code follows a small layered design:
 - `controller` (`PaymentGatewayController`) - HTTP boundary; maps requests/responses, no business logic.
 - `service` (`PaymentGatewayService`) - application/use-case logic: validation, orchestration, status mapping, persistence, metrics.
 - `service` (`BankSimulatorClient`) - integration boundary to the acquiring bank; maps request and translates transport failures.
-- `repository`/`mapper` (`PaymentsRepository`, `PaymentsMapper`, MyBatis XML) - persistence boundary.
+- `repository`/`mapper` (`PaymentsRepository`, `PaymentEntity`, `PaymentEntityMapper` (MapStruct), `PaymentsMapper`, MyBatis XML) - persistence boundary; the generated API model never reaches the database layer.
 - `model` / `bank.model` - generated API models from OpenAPI contracts (merchant and bank kept separate).
 - `exception` - typed failures thrown by the service; the controller translates them to consistent API errors.
 - `configuration` - infrastructure beans (RestTemplate timeouts, OpenAPI resource exposure).

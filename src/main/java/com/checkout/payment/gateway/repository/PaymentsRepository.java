@@ -1,7 +1,6 @@
 package com.checkout.payment.gateway.repository;
 
 import com.checkout.payment.gateway.mapper.PaymentsMapper;
-import com.checkout.payment.gateway.model.PostPaymentResponse;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.stereotype.Repository;
@@ -26,9 +25,9 @@ public class PaymentsRepository {
   /**
    * Stores a processed payment.
    *
-   * @param payment the payment to store
+   * @param payment the persistence entity to store
    */
-  public void add(PostPaymentResponse payment) {
+  public void add(PaymentEntity payment) {
     paymentsMapper.insert(payment);
   }
 
@@ -36,9 +35,9 @@ public class PaymentsRepository {
    * Finds a payment by its identifier.
    *
    * @param id the payment identifier
-   * @return the payment when it exists
+   * @return the persistence entity when it exists
    */
-  public Optional<PostPaymentResponse> get(UUID id) {
+  public Optional<PaymentEntity> get(UUID id) {
     return Optional.ofNullable(paymentsMapper.findById(id));
   }
 }

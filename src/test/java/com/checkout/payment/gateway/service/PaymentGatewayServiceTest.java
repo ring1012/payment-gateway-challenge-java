@@ -2,22 +2,29 @@ package com.checkout.payment.gateway.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.checkout.payment.gateway.model.PaymentStatus;
 import com.checkout.payment.gateway.exception.BankSimulatorException;
+import com.checkout.payment.gateway.exception.EventProcessingException;
 import com.checkout.payment.gateway.exception.InvalidPaymentRequestException;
 import com.checkout.payment.gateway.bank.model.BankPaymentResponse;
 import com.checkout.payment.gateway.model.PostPaymentRequest;
 import com.checkout.payment.gateway.model.PostPaymentResponse;
+import com.checkout.payment.gateway.repository.PaymentEntity;
+import com.checkout.payment.gateway.repository.PaymentEntityMapperImpl;
 import com.checkout.payment.gateway.repository.PaymentsRepository;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.YearMonth;
+import java.util.Optional;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -39,7 +46,8 @@ class PaymentGatewayServiceTest {
   @BeforeEach
   void setUp() {
     meterRegistry = new SimpleMeterRegistry();
-    paymentGatewayService = new PaymentGatewayService(paymentsRepository, bankSimulatorClient, meterRegistry);
+    paymentGatewayService = new PaymentGatewayService(paymentsRepository, bankSimulatorClient,
+        meterRegistry, new PaymentEntityMapperImpl());
   }
 
   /**
@@ -61,7 +69,7 @@ class PaymentGatewayServiceTest {
     assertThat(payment.getAmount()).isEqualTo(100);
     assertThat(meterRegistry.counter("payment.process.outcome", "outcome", "authorized").count())
         .isEqualTo(1.0);
-    verify(paymentsRepository).add(payment);
+    verify(paymentsRepository).add(any(PaymentEntity.class));
   }
 
   /**
@@ -75,7 +83,7 @@ class PaymentGatewayServiceTest {
     PostPaymentResponse payment = paymentGatewayService.processPayment(request);
 
     assertThat(payment.getStatus()).isEqualTo(PaymentStatus.DECLINED);
-    verify(paymentsRepository).add(payment);
+    verify(paymentsRepository).add(any(PaymentEntity.class));
   }
 
   /**
@@ -125,7 +133,7 @@ class PaymentGatewayServiceTest {
     assertThat(payment.getStatus()).isEqualTo(PaymentStatus.AUTHORIZED);
     assertThat(payment.getCurrency()).isEqualTo("JPY");
     assertThat(payment.getAmount()).isEqualTo(100);
-    verify(paymentsRepository).add(payment);
+    verify(paymentsRepository).add(any(PaymentEntity.class));
   }
 
   /**
@@ -142,6 +150,63 @@ class PaymentGatewayServiceTest {
         .hasMessage("Bank simulator is unavailable");
 
     verifyNoInteractions(paymentsRepository);
+  }
+
+  /**
+   * Verifies that the persisted entity stores the enum status name and only the last four digits.
+   */
+  @Test
+  void processPayment_persistsEntityWithoutFullCardNumber() {
+    PostPaymentRequest request = validRequest();
+    when(bankSimulatorClient.authorize(request)).thenReturn(bankResponse(true));
+
+    paymentGatewayService.processPayment(request);
+
+    ArgumentCaptor<PaymentEntity> captor = ArgumentCaptor.forClass(PaymentEntity.class);
+    verify(paymentsRepository).add(captor.capture());
+    PaymentEntity entity = captor.getValue();
+    assertThat(entity.getId()).isNotNull();
+    assertThat(entity.getStatus()).isEqualTo("AUTHORIZED");
+    assertThat(entity.getCardNumberLastFour()).isEqualTo(8877);
+    assertThat(entity.getCurrency()).isEqualTo("GBP");
+    assertThat(entity.getAmount()).isEqualTo(100);
+  }
+
+  /**
+   * Verifies that a stored entity is mapped back to the API payment model.
+   */
+  @Test
+  void getPaymentById_whenPaymentExists_returnsMappedPayment() {
+    UUID id = UUID.randomUUID();
+    PaymentEntity entity = new PaymentEntity();
+    entity.setId(id);
+    entity.setStatus("DECLINED");
+    entity.setCardNumberLastFour(4321);
+    entity.setExpiryMonth(12);
+    entity.setExpiryYear(2030);
+    entity.setCurrency("USD");
+    entity.setAmount(50);
+    when(paymentsRepository.get(id)).thenReturn(Optional.of(entity));
+
+    PostPaymentResponse payment = paymentGatewayService.getPaymentById(id);
+
+    assertThat(payment.getId()).isEqualTo(id);
+    assertThat(payment.getStatus()).isEqualTo(PaymentStatus.DECLINED);
+    assertThat(payment.getCardNumberLastFour()).isEqualTo(4321);
+    assertThat(payment.getCurrency()).isEqualTo("USD");
+  }
+
+  /**
+   * Verifies that a missing payment is reported when none is stored for the identifier.
+   */
+  @Test
+  void getPaymentById_whenPaymentDoesNotExist_throwsEventProcessingException() {
+    UUID id = UUID.randomUUID();
+    when(paymentsRepository.get(id)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> paymentGatewayService.getPaymentById(id))
+        .isInstanceOf(EventProcessingException.class)
+        .hasMessage("Invalid ID");
   }
 
   /**

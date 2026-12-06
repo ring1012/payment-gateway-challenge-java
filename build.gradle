@@ -28,6 +28,10 @@ dependencies {
 
     // MyBatis 3 for Spring Boot 3.1.x; spring-boot-starter-jdbc brings HikariCP transitively.
     implementation 'org.mybatis.spring.boot:mybatis-spring-boot-starter:3.0.2'
+
+    // Declarative mapping between the generated API models and the persistence entity.
+    implementation 'org.mapstruct:mapstruct:1.6.3'
+    annotationProcessor 'org.mapstruct:mapstruct-processor:1.6.3'
     runtimeOnly 'org.postgresql:postgresql'
     runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
 

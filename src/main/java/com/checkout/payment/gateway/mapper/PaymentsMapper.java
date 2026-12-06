@@ -1,6 +1,6 @@
 package com.checkout.payment.gateway.mapper;
 
-import com.checkout.payment.gateway.model.PostPaymentResponse;
+import com.checkout.payment.gateway.repository.PaymentEntity;
 import java.util.UUID;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -14,15 +14,15 @@ public interface PaymentsMapper {
   /**
    * Inserts a processed payment.
    *
-   * @param payment the payment to insert
+   * @param payment the persistence entity to insert
    */
-  void insert(@Param("payment") PostPaymentResponse payment);
+  void insert(@Param("payment") PaymentEntity payment);
 
   /**
    * Finds a payment by its identifier.
    *
    * @param id the payment identifier
-   * @return the payment or null when it does not exist
+   * @return the persistence entity or null when it does not exist
    */
-  PostPaymentResponse findById(@Param("id") UUID id);
+  PaymentEntity findById(@Param("id") UUID id);
 }

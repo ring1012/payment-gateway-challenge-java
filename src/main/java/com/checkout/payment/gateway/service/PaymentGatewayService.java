@@ -8,6 +8,7 @@ import com.checkout.payment.gateway.currency.CurrencySupport;
 import com.checkout.payment.gateway.model.PaymentStatus;
 import com.checkout.payment.gateway.model.PostPaymentRequest;
 import com.checkout.payment.gateway.model.PostPaymentResponse;
+import com.checkout.payment.gateway.repository.PaymentEntityMapper;
 import com.checkout.payment.gateway.repository.PaymentsRepository;
 import com.neovisionaries.i18n.CurrencyCode;
 import io.micrometer.core.instrument.Counter;
@@ -30,6 +31,7 @@ public class PaymentGatewayService {
   private final PaymentsRepository paymentsRepository;
   private final BankSimulatorClient bankSimulatorClient;
   private final MeterRegistry meterRegistry;
+  private final PaymentEntityMapper paymentEntityMapper;
   private final Timer processPaymentTimer;
 
   /**
@@ -38,13 +40,16 @@ public class PaymentGatewayService {
    * @param paymentsRepository the payment storage
    * @param bankSimulatorClient the acquiring bank client
    * @param meterRegistry the metrics registry
+   * @param paymentEntityMapper the generated API/persistence model mapper
    */
   public PaymentGatewayService(PaymentsRepository paymentsRepository,
       BankSimulatorClient bankSimulatorClient,
-      MeterRegistry meterRegistry) {
+      MeterRegistry meterRegistry,
+      PaymentEntityMapper paymentEntityMapper) {
     this.paymentsRepository = paymentsRepository;
     this.bankSimulatorClient = bankSimulatorClient;
     this.meterRegistry = meterRegistry;
+    this.paymentEntityMapper = paymentEntityMapper;
     this.processPaymentTimer = Timer.builder("payment.process.duration")
         .description("Time spent processing a payment request")
         .register(meterRegistry);
@@ -59,7 +64,9 @@ public class PaymentGatewayService {
    */
   public PostPaymentResponse getPaymentById(UUID id) {
     LOG.debug("Requesting access to payment with ID {}", id);
-    return paymentsRepository.get(id).orElseThrow(() -> new EventProcessingException("Invalid ID"));
+    return paymentsRepository.get(id)
+        .map(paymentEntityMapper::toResponse)
+        .orElseThrow(() -> new EventProcessingException("Invalid ID"));
   }
 
   /**
@@ -89,7 +96,7 @@ public class PaymentGatewayService {
         payment.setCurrency(paymentRequest.getCurrency());
         payment.setAmount(paymentRequest.getAmount());
 
-        paymentsRepository.add(payment);
+        paymentsRepository.add(paymentEntityMapper.toEntity(payment));
         recordOutcome(status.getValue().toLowerCase());
         LOG.info("Payment {} processed with status {} amount={} {} ({} minor units)",
             payment.getId(), status,
