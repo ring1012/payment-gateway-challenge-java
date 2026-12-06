@@ -15,6 +15,7 @@ import com.neovisionaries.i18n.CurrencyCode;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import jakarta.servlet.http.HttpServletRequest;
 import java.time.YearMonth;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -31,12 +32,14 @@ import org.springframework.stereotype.Service;
 public class PaymentGatewayService {
 
   private static final Logger LOG = LoggerFactory.getLogger(PaymentGatewayService.class);
+  private static final String MOCK_OUTBOX_DELAY_HEADER = "X-Mock-Outbox-Delay";
 
   private final PaymentsRepository paymentsRepository;
   private final BankSimulatorClient bankSimulatorClient;
   private final MeterRegistry meterRegistry;
   private final PaymentEntityMapper paymentEntityMapper;
   private final OutboxPayloadCipher outboxPayloadCipher;
+  private final HttpServletRequest httpServletRequest;
   private final Timer processPaymentTimer;
 
   /**
@@ -47,17 +50,20 @@ public class PaymentGatewayService {
    * @param meterRegistry the metrics registry
    * @param paymentEntityMapper the generated API/persistence model mapper
    * @param outboxPayloadCipher encrypts the request retained for retry
+   * @param httpServletRequest the current merchant request, used to detect the demo delay header
    */
   public PaymentGatewayService(PaymentsRepository paymentsRepository,
       BankSimulatorClient bankSimulatorClient,
       MeterRegistry meterRegistry,
       PaymentEntityMapper paymentEntityMapper,
-      OutboxPayloadCipher outboxPayloadCipher) {
+      OutboxPayloadCipher outboxPayloadCipher,
+      HttpServletRequest httpServletRequest) {
     this.paymentsRepository = paymentsRepository;
     this.bankSimulatorClient = bankSimulatorClient;
     this.meterRegistry = meterRegistry;
     this.paymentEntityMapper = paymentEntityMapper;
     this.outboxPayloadCipher = outboxPayloadCipher;
+    this.httpServletRequest = httpServletRequest;
     this.processPaymentTimer = Timer.builder("payment.process.duration")
         .description("Time spent processing a payment request")
         .register(meterRegistry);
@@ -87,20 +93,6 @@ public class PaymentGatewayService {
    */
   public PostPaymentResponse processPayment(PostPaymentRequest paymentRequest,
       String idempotencyKey) {
-    return processPayment(paymentRequest, idempotencyKey, false);
-  }
-
-  /**
-   * Validates and atomically records a payment and its bank authorization task.
-   *
-   * @param paymentRequest the merchant payment request
-   * @param idempotencyKey the merchant key that makes request retries safe
-   * @param delayOutbox whether the console demo should defer processing by one minute
-   * @return the initial payment, or the payment previously created for this key
-   * @throws InvalidPaymentRequestException when the request fails business validation
-   */
-  public PostPaymentResponse processPayment(PostPaymentRequest paymentRequest,
-      String idempotencyKey, boolean delayOutbox) {
     return processPaymentTimer.record(() -> {
       CurrencyCode currency;
       try {
@@ -119,7 +111,7 @@ public class PaymentGatewayService {
       PaymentEntity entity = createInitialPayment(paymentRequest, idempotencyKey);
       BankPaymentRequest bankRequest = bankSimulatorClient.toBankRequest(paymentRequest);
       OutboxTask outboxTask = createOutboxTask(entity.getId(), bankRequest,
-          outboxPayloadCipher.encrypt(paymentRequest.getCvv()), delayOutbox);
+          outboxPayloadCipher.encrypt(paymentRequest.getCvv()));
       try {
         paymentsRepository.addWithOutbox(entity, outboxTask);
       } catch (DuplicateKeyException ex) {
@@ -174,11 +166,10 @@ public class PaymentGatewayService {
    * @param paymentId the associated payment identifier
    * @param bankRequest the request mapped to the bank's contract
    * @param encryptedCvv the encrypted card verification value
-   * @param delayOutbox whether the console demo should defer task availability
    * @return the outbox task ready for atomic persistence
    */
   private OutboxTask createOutboxTask(UUID paymentId, BankPaymentRequest bankRequest,
-      String encryptedCvv, boolean delayOutbox) {
+      String encryptedCvv) {
     OutboxTask task = new OutboxTask();
     task.setPaymentId(paymentId);
     task.setEncryptedCardNumber(outboxPayloadCipher.encrypt(bankRequest.getCardNumber()));
@@ -188,8 +179,21 @@ public class PaymentGatewayService {
     task.setAmount(bankRequest.getAmount());
     task.setAttempts(0);
     LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-    task.setAvailableAt(delayOutbox ? now.plusMinutes(1) : now);
+    task.setAvailableAt(isDemoDelayRequested() ? now.plusMinutes(1) : now);
     return task;
+  }
+
+  /**
+   * Detects the console demo header that simulates a delayed bank call.
+   *
+   * <p>When present, the payment and outbox are still committed together, but the worker cannot
+   * claim the task until one minute has elapsed, so the caller only ever sees the initial state.
+   *
+   * @return true when the current merchant request asks for the demo delay
+   */
+  private boolean isDemoDelayRequested() {
+    return httpServletRequest != null
+        && "true".equalsIgnoreCase(httpServletRequest.getHeader(MOCK_OUTBOX_DELAY_HEADER));
   }
 
   /**

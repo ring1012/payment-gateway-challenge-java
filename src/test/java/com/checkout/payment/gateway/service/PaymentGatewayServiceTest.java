@@ -22,6 +22,7 @@ import com.checkout.payment.gateway.repository.PaymentEntityMapperImpl;
 import com.checkout.payment.gateway.repository.OutboxTask;
 import com.checkout.payment.gateway.repository.PaymentsRepository;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.servlet.http.HttpServletRequest;
 import java.time.YearMonth;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -50,6 +51,9 @@ class PaymentGatewayServiceTest {
   @Mock
   private OutboxPayloadCipher outboxPayloadCipher;
 
+  @Mock
+  private HttpServletRequest httpServletRequest;
+
   private SimpleMeterRegistry meterRegistry;
   private PaymentGatewayService paymentGatewayService;
 
@@ -57,7 +61,7 @@ class PaymentGatewayServiceTest {
   void setUp() {
     meterRegistry = new SimpleMeterRegistry();
     paymentGatewayService = new PaymentGatewayService(paymentsRepository, bankSimulatorClient,
-        meterRegistry, new PaymentEntityMapperImpl(), outboxPayloadCipher);
+        meterRegistry, new PaymentEntityMapperImpl(), outboxPayloadCipher, httpServletRequest);
   }
 
   /**
@@ -105,14 +109,15 @@ class PaymentGatewayServiceTest {
   }
 
   /**
-   * Verifies the console demo flag makes the task eligible after a one-minute delay.
+   * Verifies the console demo header makes the task eligible after a one-minute delay.
    */
   @Test
-  void processPayment_whenDemoDelayIsRequested_defersTheOutboxTask() {
+  void processPayment_whenDemoDelayHeaderIsPresent_defersTheOutboxTask() {
     stubBankRequestEncryption();
+    when(httpServletRequest.getHeader("X-Mock-Outbox-Delay")).thenReturn("true");
     LocalDateTime beforeRequest = LocalDateTime.now(ZoneOffset.UTC);
 
-    paymentGatewayService.processPayment(validRequest(), "delayed-key", true);
+    paymentGatewayService.processPayment(validRequest(), "delayed-key");
 
     ArgumentCaptor<OutboxTask> taskCaptor = ArgumentCaptor.forClass(OutboxTask.class);
     verify(paymentsRepository).addWithOutbox(any(PaymentEntity.class), taskCaptor.capture());

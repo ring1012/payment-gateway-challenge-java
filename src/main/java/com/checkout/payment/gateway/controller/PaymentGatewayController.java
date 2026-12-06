@@ -71,13 +71,11 @@ public class PaymentGatewayController {
    *
    * @param body the raw merchant request body
    * @param idempotencyKey the merchant key for safe request retries
-   * @param mockOutboxDelay whether the console demo should delay outbox availability
    * @return the initial payment with HTTP 201, or an error response
    */
   @PostMapping("/payment")
   public ResponseEntity<Object> processPayment(@RequestBody(required = false) String body,
-      @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
-      @RequestHeader(name = "X-Mock-Outbox-Delay", required = false) String mockOutboxDelay) {
+      @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey) {
     PostPaymentRequest paymentRequest;
     try {
       paymentRequest = objectMapper.readValue(body, PostPaymentRequest.class);
@@ -101,8 +99,7 @@ public class PaymentGatewayController {
 
     try {
       PostPaymentResponse payment =
-          paymentGatewayService.processPayment(paymentRequest, idempotencyKey,
-              "true".equalsIgnoreCase(mockOutboxDelay));
+          paymentGatewayService.processPayment(paymentRequest, idempotencyKey);
       return ResponseEntity.status(HttpStatus.CREATED).body(payment);
     } catch (InvalidPaymentRequestException ex) {
       LOG.debug("Invalid payment request: {}", ex.getMessage());
