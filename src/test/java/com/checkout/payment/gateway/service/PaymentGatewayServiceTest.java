@@ -52,6 +52,9 @@ class PaymentGatewayServiceTest {
   private OutboxPayloadCipher outboxPayloadCipher;
 
   @Mock
+  private PaymentOutboxProcessor paymentOutboxProcessor;
+
+  @Mock
   private HttpServletRequest httpServletRequest;
 
   private SimpleMeterRegistry meterRegistry;
@@ -61,29 +64,33 @@ class PaymentGatewayServiceTest {
   void setUp() {
     meterRegistry = new SimpleMeterRegistry();
     paymentGatewayService = new PaymentGatewayService(paymentsRepository, bankSimulatorClient,
-        meterRegistry, new PaymentEntityMapperImpl(), outboxPayloadCipher, httpServletRequest);
+        meterRegistry, new PaymentEntityMapperImpl(), outboxPayloadCipher, paymentOutboxProcessor,
+        httpServletRequest);
   }
 
   /**
-   * Verifies that a valid request is stored in the initial state with its outbox task.
+   * Verifies that a valid request is stored and authorized immediately through its outbox task.
    */
   @Test
-  void processPayment_whenRequestIsValid_returnsInitialPayment() {
+  void processPayment_whenRequestIsValid_returnsAuthorizedPayment() {
     stubBankRequestEncryption();
+    when(paymentOutboxProcessor.processImmediately(any(OutboxTask.class)))
+        .thenReturn(PaymentStatus.AUTHORIZED);
     PostPaymentRequest request = validRequest();
 
     PostPaymentResponse payment = paymentGatewayService.processPayment(request, "request-key-1");
 
     assertThat(payment.getId()).isNotNull();
-    assertThat(payment.getStatus()).isEqualTo(PaymentStatus.INIT);
+    assertThat(payment.getStatus()).isEqualTo(PaymentStatus.AUTHORIZED);
     assertThat(payment.getCardNumberLastFour()).isEqualTo(8877);
     assertThat(payment.getExpiryMonth()).isEqualTo(request.getExpiryMonth());
     assertThat(payment.getExpiryYear()).isEqualTo(request.getExpiryYear());
     assertThat(payment.getCurrency()).isEqualTo("GBP");
     assertThat(payment.getAmount()).isEqualTo(100);
     assertThat(meterRegistry.counter("payment.process.outcome", "outcome", "init").count())
-        .isEqualTo(1.0);
+        .isZero();
     verify(paymentsRepository).addWithOutbox(any(PaymentEntity.class), any(OutboxTask.class));
+    verify(paymentOutboxProcessor).processImmediately(any(OutboxTask.class));
     verify(bankSimulatorClient, never()).authorize(any(BankPaymentRequest.class));
   }
 
@@ -117,13 +124,18 @@ class PaymentGatewayServiceTest {
     when(httpServletRequest.getHeader("X-Mock-Outbox-Delay")).thenReturn("true");
     LocalDateTime beforeRequest = LocalDateTime.now(ZoneOffset.UTC);
 
-    paymentGatewayService.processPayment(validRequest(), "delayed-key");
+    PostPaymentResponse payment =
+        paymentGatewayService.processPayment(validRequest(), "delayed-key");
 
+    assertThat(payment.getStatus()).isEqualTo(PaymentStatus.INIT);
     ArgumentCaptor<OutboxTask> taskCaptor = ArgumentCaptor.forClass(OutboxTask.class);
     verify(paymentsRepository).addWithOutbox(any(PaymentEntity.class), taskCaptor.capture());
     assertThat(taskCaptor.getValue().getAvailableAt())
         .isAfter(beforeRequest.plusSeconds(55))
         .isBefore(beforeRequest.plusSeconds(65));
+    verify(paymentOutboxProcessor, never()).processImmediately(any(OutboxTask.class));
+    assertThat(meterRegistry.counter("payment.process.outcome", "outcome", "init").count())
+        .isEqualTo(1.0);
   }
 
   /**
@@ -223,13 +235,15 @@ class PaymentGatewayServiceTest {
   @Test
   void processPayment_whenCurrencyHasNoDecimalPlaces_returnsPayment() {
     stubBankRequestEncryption();
+    when(paymentOutboxProcessor.processImmediately(any(OutboxTask.class)))
+        .thenReturn(PaymentStatus.AUTHORIZED);
     PostPaymentRequest request = validRequest();
     request.setCurrency("JPY");
     request.setAmount(100);
 
     PostPaymentResponse payment = paymentGatewayService.processPayment(request, "request-key-jpy");
 
-    assertThat(payment.getStatus()).isEqualTo(PaymentStatus.INIT);
+    assertThat(payment.getStatus()).isEqualTo(PaymentStatus.AUTHORIZED);
     assertThat(payment.getCurrency()).isEqualTo("JPY");
     assertThat(payment.getAmount()).isEqualTo(100);
     verify(paymentsRepository).addWithOutbox(any(PaymentEntity.class), any(OutboxTask.class));
@@ -241,6 +255,8 @@ class PaymentGatewayServiceTest {
   @Test
   void processPayment_persistsEntityWithoutFullCardNumber() {
     stubBankRequestEncryption();
+    when(paymentOutboxProcessor.processImmediately(any(OutboxTask.class)))
+        .thenReturn(PaymentStatus.AUTHORIZED);
     PostPaymentRequest request = validRequest();
     paymentGatewayService.processPayment(request, "request-key-persist");
 

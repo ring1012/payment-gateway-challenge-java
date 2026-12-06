@@ -13,11 +13,11 @@ cd payment-gateway-challenge-java
 
 | Test | Type | What it covers |
 |---|---|---|
-| `PaymentGatewayServiceTest` | Unit (JUnit + Mockito) | Business rules (expiry/currency), `INIT` creation, duplicate-key behavior, no synchronous bank call, repository interaction, metrics outcome counter |
-| `PaymentOutboxProcessorTest` | Unit (JUnit + Mockito) | Lease compare-and-set, authorization completion, delayed retry on bank failure, no bank call when another worker owns the task |
+| `PaymentGatewayServiceTest` | Unit (JUnit + Mockito) | Business rules (expiry/currency), synchronous authorization for normal requests, `INIT` for the demo delay, duplicate-key behavior, repository interaction, metrics outcome counter |
+| `PaymentOutboxProcessorTest` | Unit (JUnit + Mockito) | Immediate authorization, lease compare-and-set, authorization completion, delayed retry on bank failure, no bank call when another worker owns the task |
 | `OutboxPayloadCipherTest` | Unit (JUnit) | AES-GCM encryption independently protects card number and CVV and permits recovery |
 | `CurrencySupportTest` | Unit (JUnit) | ISO 4217 resolution, non-payable entries, currency-specific minor units |
-| `PaymentGatewayControllerTest` | Web slice/integration (`@SpringBootTest` + MockMvc, test profile) | HTTP contract: 201/200/400/404 paths, required idempotency key, duplicate submits create one payment/outbox task, asynchronous `INIT` to `Authorized`, retry state when bank is unavailable, no bank call on invalid request |
+| `PaymentGatewayControllerTest` | Web slice/integration (`@SpringBootTest` + MockMvc, test profile) | HTTP contract: 201/200/400/404 paths, required idempotency key, duplicate submits create one payment/outbox task, synchronous `Authorized`/`Declined`, delayed `INIT` to `Authorized`, retry state when bank is unavailable, no bank call on invalid request |
 | Rejected-card and delayed-outbox cases | Controller integration | Invalid card alone returns 400 with a persisted `Rejected` ID and no outbox; mock header defers bank authorization to worker processing |
 | `BankSimulatorClientTest` | Unit/integration around client boundary | Bank request mapping, timeout/empty response/unavailable handling (RestTemplate stubbed/mocked as appropriate) |
 | `OpenApiSpecificationTest` | Contract/spec test | OpenAPI file contains required endpoints, request constraints, enums, and documented responses |

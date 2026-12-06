@@ -1,6 +1,6 @@
 # Payment Gateway (Java)
 
-Spring Boot implementation of the Payment Gateway challenge. It validates merchant payment requests, durably queues bank authorization through an outbox, and returns a masked payment response (only the last 4 card digits).
+Spring Boot implementation of the Payment Gateway challenge. It validates merchant payment requests, durably records each request with a transactional outbox, authorizes normal requests synchronously, and returns a masked payment response (only the last 4 card digits).
 
 ## Hosted environments
 
@@ -65,7 +65,7 @@ docker compose up -d postgres bank_simulator
 
 The contract is defined in `src/main/resources/openapi/payment-gateway.yaml` (source of truth). Models are generated at build time.
 
-- `POST /payment` - validate + transactionally store a payment and outbox task. Requires `Idempotency-Key`; returns `201` with `Init`. A scheduled worker authorizes asynchronously and changes the status to `Authorized`/`Declined`.
+- `POST /payment` - validate, transactionally store a payment and outbox task, then call the bank. Requires `Idempotency-Key`; returns `201` with `Authorized` or `Declined`. If the bank is unavailable, the payment stays `Init` and a scheduled worker retries.
 - `GET /payment/{id}` - retrieve a stored payment. Returns `200`, `400` for invalid UUID, `404` when not found.
 
 Most invalid input returns `400` without persistence or bank traffic. When the card-number format alone is invalid, the gateway stores a `Rejected` payment and returns its ID/status with `400`; it creates no outbox task and stores no card number. Reusing an idempotency key returns its original payment. The worker starts polling one minute after startup, then polls once per minute with up to 15 seconds of random jitter, retries bank failures, and reclaims tasks after their lease expires. Payment and outbox state updates are committed transactionally; full card number and CVV are encrypted at rest.

@@ -39,6 +39,7 @@ public class PaymentGatewayService {
   private final MeterRegistry meterRegistry;
   private final PaymentEntityMapper paymentEntityMapper;
   private final OutboxPayloadCipher outboxPayloadCipher;
+  private final PaymentOutboxProcessor paymentOutboxProcessor;
   private final HttpServletRequest httpServletRequest;
   private final Timer processPaymentTimer;
 
@@ -50,6 +51,7 @@ public class PaymentGatewayService {
    * @param meterRegistry the metrics registry
    * @param paymentEntityMapper the generated API/persistence model mapper
    * @param outboxPayloadCipher encrypts the request retained for retry
+   * @param paymentOutboxProcessor authorizes the task immediately for non-delayed requests
    * @param httpServletRequest the current merchant request, used to detect the demo delay header
    */
   public PaymentGatewayService(PaymentsRepository paymentsRepository,
@@ -57,12 +59,14 @@ public class PaymentGatewayService {
       MeterRegistry meterRegistry,
       PaymentEntityMapper paymentEntityMapper,
       OutboxPayloadCipher outboxPayloadCipher,
+      PaymentOutboxProcessor paymentOutboxProcessor,
       HttpServletRequest httpServletRequest) {
     this.paymentsRepository = paymentsRepository;
     this.bankSimulatorClient = bankSimulatorClient;
     this.meterRegistry = meterRegistry;
     this.paymentEntityMapper = paymentEntityMapper;
     this.outboxPayloadCipher = outboxPayloadCipher;
+    this.paymentOutboxProcessor = paymentOutboxProcessor;
     this.httpServletRequest = httpServletRequest;
     this.processPaymentTimer = Timer.builder("payment.process.duration")
         .description("Time spent processing a payment request")
@@ -110,8 +114,9 @@ public class PaymentGatewayService {
 
       PaymentEntity entity = createInitialPayment(paymentRequest, idempotencyKey);
       BankPaymentRequest bankRequest = bankSimulatorClient.toBankRequest(paymentRequest);
+      boolean delayed = isDemoDelayRequested();
       OutboxTask outboxTask = createOutboxTask(entity.getId(), bankRequest,
-          outboxPayloadCipher.encrypt(paymentRequest.getCvv()));
+          outboxPayloadCipher.encrypt(paymentRequest.getCvv()), delayed);
       try {
         paymentsRepository.addWithOutbox(entity, outboxTask);
       } catch (DuplicateKeyException ex) {
@@ -120,12 +125,19 @@ public class PaymentGatewayService {
             .orElseThrow(() -> ex);
       }
 
-      recordOutcome("init");
-      LOG.info("Payment {} accepted for authorization amount={} {} ({} minor units)",
+      PaymentStatus status = delayed
+          ? PaymentStatus.INIT
+          : paymentOutboxProcessor.processImmediately(outboxTask);
+      if (status == PaymentStatus.INIT) {
+        recordOutcome("init");
+      }
+      LOG.info("Payment {} accepted for authorization amount={} {} ({} minor units), status={}",
           entity.getId(),
           CurrencySupport.toMajorUnits(entity.getAmount(), currency).toPlainString(),
-          currency.name(), entity.getAmount());
-      return paymentEntityMapper.toResponse(entity);
+          currency.name(), entity.getAmount(), status);
+      PostPaymentResponse response = paymentEntityMapper.toResponse(entity);
+      response.setStatus(status);
+      return response;
     });
   }
 
@@ -166,10 +178,11 @@ public class PaymentGatewayService {
    * @param paymentId the associated payment identifier
    * @param bankRequest the request mapped to the bank's contract
    * @param encryptedCvv the encrypted card verification value
+   * @param delayed whether the demo header asked to defer processing
    * @return the outbox task ready for atomic persistence
    */
   private OutboxTask createOutboxTask(UUID paymentId, BankPaymentRequest bankRequest,
-      String encryptedCvv) {
+      String encryptedCvv, boolean delayed) {
     OutboxTask task = new OutboxTask();
     task.setPaymentId(paymentId);
     task.setEncryptedCardNumber(outboxPayloadCipher.encrypt(bankRequest.getCardNumber()));
@@ -179,7 +192,7 @@ public class PaymentGatewayService {
     task.setAmount(bankRequest.getAmount());
     task.setAttempts(0);
     LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-    task.setAvailableAt(isDemoDelayRequested() ? now.plusMinutes(1) : now);
+    task.setAvailableAt(delayed ? now.plusMinutes(1) : now);
     return task;
   }
 

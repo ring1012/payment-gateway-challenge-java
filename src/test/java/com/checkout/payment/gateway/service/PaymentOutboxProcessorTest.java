@@ -1,5 +1,6 @@
 package com.checkout.payment.gateway.service;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -141,6 +142,53 @@ class PaymentOutboxProcessorTest {
 
     verify(outboxPayloadCipher, never()).decrypt(any(String.class));
     verify(bankSimulatorClient, never()).authorize(any(BankPaymentRequest.class));
+  }
+
+  /**
+   * Verifies that a just-created payment is authorized immediately and returns the bank result.
+   */
+  @Test
+  void processImmediately_whenBankAuthorizes_returnsAuthorized() {
+    UUID paymentId = UUID.randomUUID();
+    OutboxTask task = task(paymentId);
+    BankPaymentResponse bankResponse = new BankPaymentResponse();
+    bankResponse.setAuthorized(true);
+    when(outboxRepository.claim(eq(paymentId), any(LocalDateTime.class),
+        any(LocalDateTime.class), any(UUID.class))).thenReturn(true);
+    when(outboxPayloadCipher.decrypt("encrypted-card")).thenReturn("4111111111111111");
+    when(outboxPayloadCipher.decrypt("encrypted-cvv")).thenReturn("123");
+    when(bankSimulatorClient.authorize(any(BankPaymentRequest.class))).thenReturn(bankResponse);
+    when(outboxRepository.complete(eq(paymentId), any(UUID.class),
+        eq(PaymentStatus.AUTHORIZED), any(LocalDateTime.class))).thenReturn(true);
+
+    PaymentStatus status = processor.processImmediately(task);
+
+    assertThat(status).isEqualTo(PaymentStatus.AUTHORIZED);
+    verify(outboxRepository).complete(eq(paymentId), any(UUID.class),
+        eq(PaymentStatus.AUTHORIZED), any(LocalDateTime.class));
+  }
+
+  /**
+   * Verifies that an immediate bank failure leaves the payment initial and schedules a retry.
+   */
+  @Test
+  void processImmediately_whenBankIsUnavailable_returnsInitAndReschedules() {
+    UUID paymentId = UUID.randomUUID();
+    OutboxTask task = task(paymentId);
+    when(outboxRepository.claim(eq(paymentId), any(LocalDateTime.class),
+        any(LocalDateTime.class), any(UUID.class))).thenReturn(true);
+    when(outboxPayloadCipher.decrypt("encrypted-card")).thenReturn("4111111111111111");
+    when(outboxPayloadCipher.decrypt("encrypted-cvv")).thenReturn("123");
+    when(bankSimulatorClient.authorize(any(BankPaymentRequest.class)))
+        .thenThrow(new BankSimulatorException("Bank simulator is unavailable"));
+    when(outboxRepository.reschedule(eq(paymentId), any(UUID.class),
+        any(LocalDateTime.class), any(LocalDateTime.class))).thenReturn(true);
+
+    PaymentStatus status = processor.processImmediately(task);
+
+    assertThat(status).isEqualTo(PaymentStatus.INIT);
+    verify(outboxRepository).reschedule(eq(paymentId), any(UUID.class),
+        any(LocalDateTime.class), any(LocalDateTime.class));
   }
 
   /**

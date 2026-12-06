@@ -5,10 +5,11 @@ info:
     A small payment gateway that lets a merchant process a card payment and
     retrieve a payment while its authorization is pending or after it completes.
 
-    The gateway validates and durably queues each valid request before returning.
-    Bank authorization runs asynchronously from a transactional outbox.
-    The request key makes retries safe, and the bank request is encrypted while
-    queued; full card data is never stored in plaintext.
+    The gateway validates each request and durably stores the payment with a
+    transactional outbox task. A normal request then calls the bank immediately
+    and returns the authorization result; the demo delay header leaves the task
+    for the scheduled worker. The request key makes retries safe, and the bank
+    request is encrypted while queued; full card data is never stored in plaintext.
   version: 1.0.0
 
 servers:
@@ -28,15 +29,21 @@ paths:
         - Payments
       summary: Initiate a card payment
       description: |
-        Validates the card details, stores an `Init` payment and a durable
-        outbox task in one transaction, then returns without waiting for the bank.
+        Validates the card details and stores the payment with a durable outbox
+        task in one transaction.
 
-        The background worker changes the status to `Authorized` or `Declined`
-        when the bank responds. Repeating the request with the same
-        `Idempotency-Key` returns the original payment without creating another task.
-        Invalid card-number format is recorded as a `Rejected` payment and its
-        `400` response includes the payment `id` and `Rejected` status. Other
-        validation failures are not persisted.
+        For a normal request the bank is called immediately after the commit;
+        the payment and outbox are then updated transactionally, and the response
+        contains `Authorized` or `Declined`. When the bank cannot be reached, the
+        payment remains `Init` and the scheduled worker retries.
+
+        With `X-Mock-Outbox-Delay: true`, the bank call is skipped, the response
+        is `Init`, and the scheduled worker authorizes the task one minute later.
+        Repeating the request with the same `Idempotency-Key` returns the original
+        payment without creating another task. Invalid card-number format is
+        recorded as a `Rejected` payment and its `400` response includes the
+        payment `id` and `Rejected` status. Other validation failures are not
+        persisted.
       operationId: processPayment
       parameters:
         - name: Idempotency-Key
@@ -52,8 +59,9 @@ paths:
           in: header
           required: false
           description: |
-            Payment-console demo switch. When `true`, defer this outbox task
-            for one minute; authorization still runs through the normal worker.
+            Payment-console demo switch. When `true`, skip the immediate bank
+            call, return `Init`, and let the scheduled worker authorize the task
+            one minute later.
           schema:
             type: string
             enum: ["true"]
@@ -84,7 +92,7 @@ paths:
                   cvv: "123"
       responses:
         '201':
-          description: Payment created and queued for authorization
+          description: Payment processed. Status is Authorized or Declined, or Init when the demo delay or a bank failure left it queued for retry.
           content:
             application/json:
               schema:
@@ -102,8 +110,9 @@ paths:
         - Payments
       summary: Retrieve a payment
       description: |
-        Returns the details of a payment, including `Init` while authorization
-        is pending and its final status after the worker completes.
+        Returns the details of a payment. A normal request is already
+        `Authorized` or `Declined`; `Init` means authorization is still pending
+        because the demo delay was used or the bank could not be reached.
 
         Card data is masked: only the last four digits are returned, never the
         full card number or CVV.

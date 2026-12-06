@@ -99,17 +99,34 @@ public class PaymentOutboxProcessor {
   }
 
   /**
+   * Authorizes a just-persisted payment immediately instead of waiting for the next poll.
+   *
+   * <p>This keeps the merchant POST responsive with the bank result while preserving the same
+   * lease, completion, and retry guarantees as the scheduled worker. When the bank cannot be
+   * reached, the task is rescheduled and the payment remains in its initial state.
+   *
+   * @param task the task that was just committed with its payment
+   * @return the resulting payment status, or {@link PaymentStatus#INIT} when the bank did not
+   *     complete the authorization
+   */
+  public PaymentStatus processImmediately(OutboxTask task) {
+    return processCandidate(task);
+  }
+
+  /**
    * Claims one candidate and performs its bank call without a second claim operation.
    *
    * @param task a candidate read from the outbox
+   * @return the resulting payment status, or {@link PaymentStatus#INIT} when this worker did not
+   *     complete the authorization
    */
-  private void processCandidate(OutboxTask task) {
+  private PaymentStatus processCandidate(OutboxTask task) {
     UUID paymentId = task.getPaymentId();
     UUID leaseToken = UUID.randomUUID();
     LocalDateTime now = utcNow();
     LocalDateTime leaseUntil = now.plusSeconds(leaseSeconds);
     if (!outboxRepository.claim(paymentId, now, leaseUntil, leaseToken)) {
-      return;
+      return PaymentStatus.INIT;
     }
 
     try {
@@ -126,9 +143,10 @@ public class PaymentOutboxProcessor {
       if (outboxRepository.complete(paymentId, leaseToken, status, utcNow())) {
         recordOutcome(status.getValue().toLowerCase());
         LOG.info("Payment {} authorization completed with status {}", paymentId, status);
-      } else {
-        LOG.info("Payment {} authorization result discarded after its lease expired", paymentId);
+        return status;
       }
+      LOG.info("Payment {} authorization result discarded after its lease expired", paymentId);
+      return PaymentStatus.INIT;
     } catch (BankSimulatorException ex) {
       LocalDateTime retryAt = utcNow().plusSeconds(retryDelaySeconds(task));
       boolean rescheduled = outboxRepository.reschedule(paymentId, leaseToken, retryAt, utcNow());
@@ -139,6 +157,7 @@ public class PaymentOutboxProcessor {
       } else {
         LOG.info("Payment {} bank failure occurred after its lease expired", paymentId);
       }
+      return PaymentStatus.INIT;
     }
   }
 

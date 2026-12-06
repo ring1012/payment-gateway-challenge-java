@@ -11,7 +11,7 @@
 
 | Method | Path | Purpose | Success | Main errors |
 |---|---|---|---|---|
-| `POST` | `/payment` | Validate, store, and queue a payment | `201 Created` | `400` invalid request |
+| `POST` | `/payment` | Validate, store, authorize, and return a payment | `201 Created` | `400` invalid request |
 | `GET` | `/payment/{id}` | Retrieve a stored payment | `200 OK` | `400` invalid UUID, `404` not found |
 
 ## Request/response decisions
@@ -22,9 +22,9 @@
 - **Status** is an explicit enum: `Init`, `Authorized`, `Declined`, `Rejected`.
 - **IDs** are UUIDs.
 - **Idempotency** is required through the `Idempotency-Key` header (1–128 characters). The key is unique in the database; a repeat returns the original payment and does not create another outbox task.
-- **Asynchronous authorization**: a successful POST returns `Init`; the scheduled worker later transitions it to `Authorized` or `Declined`. Bank availability does not change the already returned HTTP response.
-- **Outbox processing**: polling starts one minute after application startup and repeats every minute, with up to 15 seconds of random delay before each query to reduce multi-pod CAS contention. Payment/outbox creation and final payment/outbox updates are transactional.
-- **Console demo**: `X-Mock-Outbox-Delay: true` defers a valid payment's outbox availability by one minute. POST still returns `Init`; the regular worker later calls the bank.
+- **Authorization**: a normal POST stores the payment and outbox task, immediately claims the task, calls the bank, and returns `Authorized` or `Declined`. The payment and outbox are updated in one transaction. When the bank is unavailable, POST returns `Init` and the scheduled worker retries.
+- **Outbox processing**: the normal POST path uses the same claim/complete operations as the scheduled worker; polling starts one minute after application startup and repeats every minute, with up to 15 seconds of random delay before each query to reduce multi-pod CAS contention. Payment/outbox creation and final payment/outbox updates are transactional.
+- **Console demo**: `X-Mock-Outbox-Delay: true` skips the immediate bank call and defers the outbox task by one minute. POST returns `Init`; the regular worker later calls the bank.
 - **Validation** is layered:
   - schema/bean validation for shape/format (OpenAPI-generated constraints, run by the controller's `Validator`)
   - business validation for rules not well expressed by schema (expiry in past, ISO 4217 currency)

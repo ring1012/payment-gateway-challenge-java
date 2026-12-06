@@ -73,16 +73,17 @@ Generated models live in `build/generated/openapi*`; do not write or modify them
 
 | Scenario | Status | Response |
 | --- | --- | --- |
-| Payment and outbox row committed | `201` | Payment details with `Init` status |
+| Normal request authorized or declined by the bank | `201` | Payment details with `Authorized` / `Declined` status |
+| `X-Mock-Outbox-Delay: true` | `201` | Payment details with `Init` status; worker authorizes later |
 | Invalid card-number format only | `400` | Error message plus persisted payment `id` and `Rejected` status |
 | Other invalid request field / unparseable request body | `400` | `{"message": "..."}`; no database write |
 | `GET` id is not a valid UUID | `400` | `{"message": "Invalid payment id"}` |
 | `GET` payment not found | `404` | `{"message": "Page not found"}` (asserted by existing tests; do not change the wording) |
-| Bank unavailable, timed out, or returned non-2xx during background processing | Remains `Init` | Outbox task is delayed and retried |
+| Bank unavailable, timed out, or returned non-2xx during the immediate or background call | Remains `Init` | Outbox task is delayed and retried |
 
 - Valid requests require an `Idempotency-Key` header; reusing the key returns the existing payment.
-- The payment row and encrypted outbox task are inserted in one database transaction. A scheduled worker authorizes the payment asynchronously.
-- Outbox claims use compare-and-set with a lease token. A worker processes immediately after a successful claim; expired `PROCESSING` leases can be reclaimed after a crash.
+- The payment row and encrypted outbox task are inserted in one database transaction. A normal request then immediately claims the task, calls the bank, and updates the payment and outbox in one transaction. `X-Mock-Outbox-Delay: true` skips the immediate bank call and leaves the task for the scheduled worker.
+- Outbox claims use compare-and-set with a lease token. A worker processes immediately after a successful claim; expired `PROCESSING` leases can be reclaimed after a crash. The normal POST path uses the same claim/complete operations as the scheduled worker.
 - Bank failures leave the payment `Init` and return the task to `PENDING` after a delay. Delivery is at-least-once if a crash occurs after the bank call but before local completion.
 - Timeout detection: check the exception cause chain for `SocketTimeoutException`; the message is always
   `Bank simulator did not respond in time`; any other call failure is `Bank simulator is unavailable`.
@@ -149,7 +150,7 @@ expiry_month, expiry_year, currency, amount, idempotency_key, encrypted_card_num
 
 Behavior changes must be accompanied by tests covering at least the affected branches:
 
-- Payment creation returns `201 Init`; scheduled authorization transitions it to `Authorized` or `Declined`;
+- Normal payment creation calls the bank and returns `201 Authorized` or `Declined`; `X-Mock-Outbox-Delay: true` returns `201 Init` and scheduled authorization later transitions it;
 - Reusing one idempotency key creates exactly one payment and one outbox task;
 - Bank `503`/timeout leaves `Init` and retries through the leased outbox;
 - Each invalid field → `400` and no bank call (verify with mocks);

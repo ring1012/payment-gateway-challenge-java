@@ -148,19 +148,24 @@ class PaymentGatewayControllerTest {
   }
 
   /**
-   * Verifies that a valid payment is durably queued and returned in its initial state.
+   * Verifies that a valid payment is authorized synchronously and returned with its final state.
    *
    * @throws Exception when the request cannot be performed
    */
   @Test
-  void whenPaymentIsSubmittedThen201AndInitialPaymentAreReturned() throws Exception {
+  void whenPaymentIsSubmittedThen201AndAuthorizedPaymentAreReturned() throws Exception {
+    BankPaymentResponse bankResponse = new BankPaymentResponse();
+    bankResponse.setAuthorized(true);
+    bankResponse.setAuthorizationCode("authorization-code");
+    doReturn(bankResponse).when(bankSimulatorClient).authorize(any(BankPaymentRequest.class));
+
     mvc.perform(MockMvcRequestBuilders.post("/payment")
             .contentType(MediaType.APPLICATION_JSON)
             .header("Idempotency-Key", UUID.randomUUID().toString())
             .content(validRequestJson()))
         .andExpect(status().isCreated())
         .andExpect(jsonPath("$.id").isNotEmpty())
-        .andExpect(jsonPath("$.status").value("Init"))
+        .andExpect(jsonPath("$.status").value("Authorized"))
         .andExpect(jsonPath("$.cardNumberLastFour").value(8877))
         .andExpect(jsonPath("$.currency").value("GBP"))
         .andExpect(jsonPath("$.amount").value(100));
@@ -170,14 +175,14 @@ class PaymentGatewayControllerTest {
         "SELECT encrypted_cvv FROM payment_outbox", String.class);
     String paymentCard = jdbcTemplate.queryForObject(
         "SELECT encrypted_card_number FROM payments", String.class);
-    assertThat(encryptedCard).doesNotContain("2222405343248877");
-    assertThat(encryptedCvv).doesNotContain("123");
+    assertThat(encryptedCard).isEmpty();
+    assertThat(encryptedCvv).isEmpty();
     assertThat(paymentCard).doesNotContain("2222405343248877");
-    verify(bankSimulatorClient, never()).authorize(any(BankPaymentRequest.class));
+    verify(bankSimulatorClient).authorize(any(BankPaymentRequest.class));
   }
 
   /**
-   * Verifies that a queued payment transitions from Init to Authorized after the worker runs.
+   * Verifies that an authorized payment can be retrieved by its identifier.
    *
    * @throws Exception when the requests cannot be performed
    */
@@ -186,23 +191,17 @@ class PaymentGatewayControllerTest {
     BankPaymentResponse bankResponse = new BankPaymentResponse();
     bankResponse.setAuthorized(true);
     bankResponse.setAuthorizationCode("authorization-code");
+    doReturn(bankResponse).when(bankSimulatorClient).authorize(any(BankPaymentRequest.class));
     MvcResult createResult = mvc.perform(MockMvcRequestBuilders.post("/payment")
             .contentType(MediaType.APPLICATION_JSON)
             .header("Idempotency-Key", UUID.randomUUID().toString())
             .content(validRequestJson()))
         .andExpect(status().isCreated())
-        .andExpect(jsonPath("$.status").value("Init"))
+        .andExpect(jsonPath("$.status").value("Authorized"))
         .andReturn();
 
     String id = objectMapper.readTree(createResult.getResponse().getContentAsString())
         .get("id").asText();
-
-    jdbcTemplate.update(
-        "UPDATE payment_outbox SET status = 'PROCESSING', lease_until = ?, lease_token = ? "
-            + "WHERE payment_id = ?",
-        LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1), UUID.randomUUID().toString(), id);
-    doReturn(bankResponse).when(bankSimulatorClient).authorize(any(BankPaymentRequest.class));
-    paymentOutboxProcessor.poll();
 
     mvc.perform(MockMvcRequestBuilders.get("/payment/" + id))
         .andExpect(status().isOk())
@@ -364,6 +363,7 @@ class PaymentGatewayControllerTest {
             .content(validRequestJson()))
         .andExpect(status().isCreated())
         .andExpect(jsonPath("$.status").value("Init"));
+    verify(bankSimulatorClient).authorize(any(BankPaymentRequest.class));
     paymentOutboxProcessor.poll();
 
     assertThat(jdbcTemplate.queryForObject(
@@ -379,6 +379,9 @@ class PaymentGatewayControllerTest {
    */
   @Test
   void whenIdempotencyKeyIsReusedThenOnlyOnePaymentAndTaskExist() throws Exception {
+    BankPaymentResponse bankResponse = new BankPaymentResponse();
+    bankResponse.setAuthorized(true);
+    doReturn(bankResponse).when(bankSimulatorClient).authorize(any(BankPaymentRequest.class));
     String idempotencyKey = UUID.randomUUID().toString();
     String firstResponse = mvc.perform(MockMvcRequestBuilders.post("/payment")
             .contentType(MediaType.APPLICATION_JSON)
