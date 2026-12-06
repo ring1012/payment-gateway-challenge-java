@@ -11,6 +11,7 @@ The project is deployed at these public URLs:
 | Remote OpenCode | https://xoo.air1.pp.ua | Web entry point for the remote coding session |
 | Remote workstation | https://xod.air1.pp.ua | Remote development workstation |
 | Remote server | https://xos.air1.pp.ua | Remote server hosting the deployed stack |
+| Payment Gateway (production) | https://xo-9090.air1.pp.ua | Production gateway API, Swagger UI, and actuator endpoints |
 | Request simulator | https://xoe.air1.pp.ua | Front end for sending test payment requests to the gateway |
 | Monitoring dashboard | https://xog.air1.pp.ua | Grafana dashboards for metrics, latency, and payment outcomes |
 

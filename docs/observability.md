@@ -11,6 +11,13 @@ The application exposes these actuator endpoints (configured in `src/main/resour
 - `GET /actuator/metrics` - Micrometer metrics index.
 - `GET /actuator/prometheus` - Prometheus scrape endpoint.
 
+The endpoints are reachable on the environment-specific hosts:
+
+| Environment | Base URL | Metrics path |
+|---|---|---|
+| Local (Docker) | `http://localhost:9090` | `http://localhost:9090/actuator/prometheus` |
+| Production | `https://xo-9090.air1.pp.ua` | `https://xo-9090.air1.pp.ua/actuator/prometheus` |
+
 `management.endpoint.health.show-details=never` is set to avoid leaking internal details.
 
 ## Application metrics
