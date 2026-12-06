@@ -95,18 +95,37 @@ class PaymentGatewayServiceTest {
   }
 
   /**
-   * Verifies that an unsupported currency is rejected before the bank is called.
+   * Verifies that an unknown currency is rejected before the bank is called.
    */
   @Test
   void processPayment_whenCurrencyIsUnsupported_throwsInvalidPaymentRequestException() {
     PostPaymentRequest request = validRequest();
-    request.setCurrency("JPY");
+    request.setCurrency("ZZZ");
 
     assertThatThrownBy(() -> paymentGatewayService.processPayment(request))
         .isInstanceOf(InvalidPaymentRequestException.class)
-        .hasMessage("currency must be one of GBP, USD or EUR");
+        .hasMessage("currency must be a valid ISO 4217 currency code");
 
     verifyNoInteractions(bankSimulatorClient, paymentsRepository);
+  }
+
+  /**
+   * Verifies that any payable ISO 4217 currency is accepted, including
+   * currencies without decimal places.
+   */
+  @Test
+  void processPayment_whenCurrencyHasNoDecimalPlaces_returnsPayment() {
+    PostPaymentRequest request = validRequest();
+    request.setCurrency("JPY");
+    request.setAmount(100);
+    when(bankSimulatorClient.authorize(request)).thenReturn(bankResponse(true));
+
+    PostPaymentResponse payment = paymentGatewayService.processPayment(request);
+
+    assertThat(payment.getStatus()).isEqualTo(PaymentStatus.AUTHORIZED);
+    assertThat(payment.getCurrency()).isEqualTo("JPY");
+    assertThat(payment.getAmount()).isEqualTo(100);
+    verify(paymentsRepository).add(payment);
   }
 
   /**

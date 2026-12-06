@@ -3,15 +3,16 @@ package com.checkout.payment.gateway.service;
 import com.checkout.payment.gateway.exception.EventProcessingException;
 import com.checkout.payment.gateway.exception.InvalidPaymentRequestException;
 import com.checkout.payment.gateway.bank.model.BankPaymentResponse;
+import com.checkout.payment.gateway.currency.CurrencySupport;
 import com.checkout.payment.gateway.model.PaymentStatus;
 import com.checkout.payment.gateway.model.PostPaymentRequest;
 import com.checkout.payment.gateway.model.PostPaymentResponse;
 import com.checkout.payment.gateway.repository.PaymentsRepository;
+import com.neovisionaries.i18n.CurrencyCode;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import java.time.YearMonth;
-import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,8 +25,6 @@ import org.springframework.stereotype.Service;
 public class PaymentGatewayService {
 
   private static final Logger LOG = LoggerFactory.getLogger(PaymentGatewayService.class);
-
-  private static final Set<String> SUPPORTED_CURRENCIES = Set.of("GBP", "USD", "EUR");
 
   private final PaymentsRepository paymentsRepository;
   private final BankSimulatorClient bankSimulatorClient;
@@ -72,7 +71,7 @@ public class PaymentGatewayService {
   public PostPaymentResponse processPayment(PostPaymentRequest paymentRequest) {
     return processPaymentTimer.record(() -> {
       try {
-        validateBusinessRules(paymentRequest);
+        CurrencyCode currency = validateBusinessRules(paymentRequest);
 
         BankPaymentResponse bankResponse = bankSimulatorClient.authorize(paymentRequest);
         PaymentStatus status = Boolean.TRUE.equals(bankResponse.getAuthorized())
@@ -90,8 +89,10 @@ public class PaymentGatewayService {
 
         paymentsRepository.add(payment);
         recordOutcome(status.getValue().toLowerCase());
-        LOG.info("Payment {} processed with status {} currency={} amount={}",
-            payment.getId(), status, payment.getCurrency(), payment.getAmount());
+        LOG.info("Payment {} processed with status {} amount={} {} ({} minor units)",
+            payment.getId(), status,
+            CurrencySupport.toMajorUnits(payment.getAmount(), currency).toPlainString(),
+            currency.name(), payment.getAmount());
         return payment;
       } catch (InvalidPaymentRequestException ex) {
         recordOutcome("rejected");
@@ -107,10 +108,11 @@ public class PaymentGatewayService {
    * Applies the rules that cannot be expressed with standard field annotations.
    *
    * @param paymentRequest the merchant payment request
+   * @return the resolved ISO 4217 currency
    * @throws InvalidPaymentRequestException when the expiry date is in the past or the
-   *     currency is not supported
+   *     currency is not a payable ISO 4217 currency
    */
-  private void validateBusinessRules(PostPaymentRequest paymentRequest) {
+  private CurrencyCode validateBusinessRules(PostPaymentRequest paymentRequest) {
     Integer expiryMonth = paymentRequest.getExpiryMonth();
     Integer expiryYear = paymentRequest.getExpiryYear();
     if (expiryMonth == null || expiryYear == null
@@ -123,11 +125,9 @@ public class PaymentGatewayService {
       throw new InvalidPaymentRequestException("card has expired");
     }
 
-    String currency = paymentRequest.getCurrency();
-    if (currency == null || !SUPPORTED_CURRENCIES.contains(currency)) {
-      throw new InvalidPaymentRequestException(
-          "currency must be one of GBP, USD or EUR");
-    }
+    return CurrencySupport.find(paymentRequest.getCurrency())
+        .orElseThrow(() -> new InvalidPaymentRequestException(
+            "currency must be a valid ISO 4217 currency code"));
   }
 
   /**

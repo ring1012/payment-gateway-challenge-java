@@ -46,8 +46,10 @@ class OpenApiSpecificationTest {
         .isEqualTo("^\\d{14,19}$");
     assertThat(asMap(properties.get("expiry_month")).get("minimum")).isEqualTo(1);
     assertThat(asMap(properties.get("expiry_month")).get("maximum")).isEqualTo(12);
-    assertThat(asMap(properties.get("currency")).get("x-extensible-enum"))
-        .isEqualTo(List.of("GBP", "USD", "EUR"));
+    assertThat(asMap(properties.get("currency")).get("x-extensible-enum")).isNull();
+    assertThat(asMap(properties.get("currency")).get("pattern")).isNull();
+    assertThat(asMap(properties.get("currency")).get("description").toString())
+        .contains("ISO 4217");
     assertThat(asMap(properties.get("cvv")).get("pattern")).isEqualTo("^\\d{3,4}$");
 
     Map<String, Object> response = asMap(schemas.get("PostPaymentResponse"));

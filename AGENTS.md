@@ -43,8 +43,9 @@ Generated models live in `build/generated/openapi*`; do not write or modify them
 - Request JSON uses snake_case (`card_number`, `expiry_month`), responses use camelCase
   (`cardNumberLastFour`, `expiryMonth`). This is part of the contract; do not "unify" them.
 - In bank requests the expiry date is `MM/YYYY` with a zero-padded month: `String.format("%02d/%d", month, year)`.
-- Currency uses `x-extensible-enum` plus business validation; do not change it to a generated enum: with an enum,
-  invalid currencies would fail deserialization as `Invalid request body` and the semantics of the `400` message would get worse.
+- Currency is a plain string validated in the service against ISO 4217 using the `nv-i18n` `CurrencyCode` enum.
+  Keep the contract a string rather than a generated enum: with a generated enum, invalid currencies would fail
+  deserialization as `Invalid request body` and the semantics of the `400` message would get worse.
 - Contract change workflow: edit YAML → `./gradlew clean test` (regenerates models) → update affected
   tests. Do not patch the generated classes.
 
@@ -57,8 +58,8 @@ Generated models live in `build/generated/openapi*`; do not write or modify them
 | `card_number` | string | Required; `^\d{14,19}$` |
 | `expiry_month` | integer | Required; 1–12 |
 | `expiry_year` | integer | Required; combined with the month, must not be earlier than the current year and month (the current month is valid) |
-| `currency` | string | Required; must be one of `GBP`, `USD`, `EUR` |
-| `amount` | integer | Required; minor currency unit (`1050` = 10.50) |
+| `currency` | string | Required; a payable ISO 4217 code (`GBP`, `USD`, `JPY`, ...) |
+| `amount` | integer | Required; minor unit defined by the currency's ISO 4217 exponent (`100` = 1.00 USD, `100` = 100 JPY) |
 | `cvv` | string | Required; `^\d{3,4}$` |
 
 - Card number and CVV **must** be received as strings to avoid losing leading zeros or numeric overflow.

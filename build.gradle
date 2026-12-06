@@ -22,6 +22,10 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
     implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.2.0'
 
+    // ISO 4217 currency enum with numeric code, minor unit (decimal places)
+    // and metadata such as fund/precious-metal flags.
+    implementation 'com.neovisionaries:nv-i18n:1.29'
+
     // MyBatis 3 for Spring Boot 3.1.x; spring-boot-starter-jdbc brings HikariCP transitively.
     implementation 'org.mybatis.spring.boot:mybatis-spring-boot-starter:3.0.2'
     runtimeOnly 'org.postgresql:postgresql'

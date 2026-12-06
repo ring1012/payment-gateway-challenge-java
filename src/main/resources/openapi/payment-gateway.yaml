@@ -161,17 +161,18 @@ components:
           example: 2030
         currency:
           type: string
-          description: Three letter ISO currency code supported by the gateway.
-          pattern: '^[A-Z]{3}$'
-          x-extensible-enum:
-            - GBP
-            - USD
-            - EUR
+          description: |
+            Three letter ISO 4217 currency code. The amount is expressed in
+            this currency's minor unit: 100 is 1.00 USD (two decimal places)
+            but 100 is 100 JPY (no decimal places).
           example: GBP
         amount:
           type: integer
           format: int32
-          description: Amount in the minor currency unit.
+          description: |
+            Amount in the currency's minor unit. For a two-decimal currency
+            (GBP, USD, EUR) 100 means 1.00; for a zero-decimal currency (JPY)
+            100 means 100; for a three-decimal currency (KWD) 1000 means 1.000.
           example: 100
         cvv:
           type: string
@@ -211,15 +212,13 @@ components:
           example: 2030
         currency:
           type: string
-          x-extensible-enum:
-            - GBP
-            - USD
-            - EUR
+          description: Three letter ISO 4217 currency code.
           example: GBP
         amount:
           type: integer
           format: int32
-          description: Amount in the minor currency unit.
+          description: |
+            Amount in the currency's minor unit, as defined by ISO 4217.
           example: 100
 
     PaymentStatus:

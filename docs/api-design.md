@@ -16,14 +16,14 @@
 
 ## Request/response decisions
 
-- **Amount** is an integer minor unit (`int32`) to avoid floating-point currency issues.
-- **Currency** is constrained to supported ISO codes (`GBP`, `USD`, `EUR`) via schema + business validation.
+- **Amount** is an integer in the currency's minor unit (`int32`) to avoid floating-point currency issues. The number of decimal places comes from ISO 4217: `100` = 1.00 GBP/USD/EUR, `100` = 100 JPY, `1000` = 1.000 KWD.
+- **Currency** is a plain string validated at runtime as a payable ISO 4217 code using the `nv-i18n` `CurrencyCode` enum, so the supported set is not hard-coded in this project and invalid values still produce a clear `400`.
 - **Card data**: request accepts `card_number` and `cvv` for authorization only; response never returns them. Only `cardNumberLastFour` is exposed.
 - **Status** is an explicit enum: `Authorized`, `Declined`.
 - **IDs** are UUIDs.
 - **Validation** is layered:
   - schema/bean validation for shape/format (`@Valid`, OpenAPI-generated constraints)
-  - business validation for rules not well expressed by schema (expiry in past, supported currency)
+  - business validation for rules not well expressed by schema (expiry in past, ISO 4217 currency)
 
 ## Error model
 

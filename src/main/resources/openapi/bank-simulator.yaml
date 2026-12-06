@@ -65,17 +65,13 @@ components:
           example: "12/2030"
         currency:
           type: string
-          description: Three letter ISO currency code.
-          pattern: '^[A-Z]{3}$'
-          x-extensible-enum:
-            - GBP
-            - USD
-            - EUR
+          description: Three letter ISO 4217 currency code.
           example: GBP
         amount:
           type: integer
           format: int32
-          description: Amount in the minor currency unit.
+          description: |
+            Amount in the currency's minor unit, as defined by ISO 4217.
           example: 100
         cvv:
           type: string

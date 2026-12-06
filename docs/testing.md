@@ -14,6 +14,7 @@ cd payment-gateway-challenge-java
 | Test | Type | What it covers |
 |---|---|---|
 | `PaymentGatewayServiceTest` | Unit (JUnit + Mockito) | Business rules (expiry/currency), bank outcome mapping (authorized/declined), bank failure propagation, repository interaction, metrics outcome counter |
+| `CurrencySupportTest` | Unit (JUnit) | ISO 4217 resolution, non-payable entries, currency-specific minor units |
 | `PaymentGatewayControllerTest` | Web slice/integration (`@SpringBootTest` + MockMvc, test profile) | HTTP contract: 201/200/400/404/502 paths, validation errors, invalid UUID, non-integer amount JSON parsing, bank-unavailable mapping, POST-then-GET flow, no bank call on invalid request |
 | `BankSimulatorClientTest` | Unit/integration around client boundary | Bank request mapping, timeout/empty response/unavailable handling (RestTemplate stubbed/mocked as appropriate) |
 | `OpenApiSpecificationTest` | Contract/spec test | OpenAPI file contains required endpoints, request constraints, enums, and documented responses |
