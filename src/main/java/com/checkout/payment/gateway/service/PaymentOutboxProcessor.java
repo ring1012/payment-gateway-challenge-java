@@ -74,7 +74,7 @@ public class PaymentOutboxProcessor {
    * Polls for due tasks and processes only those this worker successfully leases.
    */
   @Scheduled(fixedDelayString = "${payment.outbox.poll-interval-ms:60000}",
-      initialDelayString = "${payment.outbox.initial-delay-ms:600000}")
+      initialDelayString = "${payment.outbox.initial-delay-ms:60000}")
   public void poll() {
     if (!waitForPollJitter()) {
       return;

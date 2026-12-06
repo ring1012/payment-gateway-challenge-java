@@ -34,7 +34,9 @@ paths:
         The background worker changes the status to `Authorized` or `Declined`
         when the bank responds. Repeating the request with the same
         `Idempotency-Key` returns the original payment without creating another task.
-        Invalid request data is rejected with `400` and is not queued.
+        Invalid card-number format is recorded as a `Rejected` payment and its
+        `400` response includes the payment `id` and `Rejected` status. Other
+        validation failures are not persisted.
       operationId: processPayment
       parameters:
         - name: Idempotency-Key
@@ -46,6 +48,15 @@ paths:
             minLength: 1
             maxLength: 128
             example: 2f9e8451-b51a-47ef-a5b1-e9f314a768bd
+        - name: X-Mock-Outbox-Delay
+          in: header
+          required: false
+          description: |
+            Payment-console demo switch. When `true`, defer this outbox task
+            for one minute; authorization still runs through the normal worker.
+          schema:
+            type: string
+            enum: ["true"]
       requestBody:
         required: true
         content:
@@ -79,7 +90,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/PostPaymentResponse'
         '400':
-          description: Invalid payment request
+          description: Invalid payment request. Invalid card-number format includes the persisted Rejected payment id and status.
           content:
             application/json:
               schema:
@@ -235,6 +246,7 @@ components:
         - Init
         - Authorized
         - Declined
+        - Rejected
       example: Init
 
     ErrorResponse:
@@ -246,3 +258,11 @@ components:
           type: string
           description: Human readable error message.
           example: card number must be 14 to 19 digits
+        id:
+          type: string
+          format: uuid
+          description: Present when an invalid card-number submission was recorded as Rejected.
+        status:
+          allOf:
+            - $ref: '#/components/schemas/PaymentStatus'
+          description: Present as Rejected when the invalid card-number submission was recorded.

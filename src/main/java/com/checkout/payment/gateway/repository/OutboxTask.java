@@ -1,6 +1,7 @@
 package com.checkout.payment.gateway.repository;
 
 import java.util.UUID;
+import java.time.LocalDateTime;
 
 /**
  * Persisted work item containing separately encrypted card and CVV values.
@@ -14,6 +15,7 @@ public class OutboxTask {
   private String currency;
   private Integer amount;
   private Integer attempts;
+  private LocalDateTime availableAt;
 
   /**
    * Returns the identifier shared by this task and its payment.
@@ -139,5 +141,23 @@ public class OutboxTask {
    */
   public void setAttempts(Integer attempts) {
     this.attempts = attempts;
+  }
+
+  /**
+   * Returns the earliest time this task may be claimed.
+   *
+   * @return the task availability time in UTC
+   */
+  public LocalDateTime getAvailableAt() {
+    return availableAt;
+  }
+
+  /**
+   * Sets the earliest time this task may be claimed.
+   *
+   * @param availableAt the task availability time in UTC
+   */
+  public void setAvailableAt(LocalDateTime availableAt) {
+    this.availableAt = availableAt;
   }
 }

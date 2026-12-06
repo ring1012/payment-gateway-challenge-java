@@ -18,6 +18,7 @@ cd payment-gateway-challenge-java
 | `OutboxPayloadCipherTest` | Unit (JUnit) | AES-GCM encryption independently protects card number and CVV and permits recovery |
 | `CurrencySupportTest` | Unit (JUnit) | ISO 4217 resolution, non-payable entries, currency-specific minor units |
 | `PaymentGatewayControllerTest` | Web slice/integration (`@SpringBootTest` + MockMvc, test profile) | HTTP contract: 201/200/400/404 paths, required idempotency key, duplicate submits create one payment/outbox task, asynchronous `INIT` to `Authorized`, retry state when bank is unavailable, no bank call on invalid request |
+| Rejected-card and delayed-outbox cases | Controller integration | Invalid card alone returns 400 with a persisted `Rejected` ID and no outbox; mock header defers bank authorization to worker processing |
 | `BankSimulatorClientTest` | Unit/integration around client boundary | Bank request mapping, timeout/empty response/unavailable handling (RestTemplate stubbed/mocked as appropriate) |
 | `OpenApiSpecificationTest` | Contract/spec test | OpenAPI file contains required endpoints, request constraints, enums, and documented responses |
 

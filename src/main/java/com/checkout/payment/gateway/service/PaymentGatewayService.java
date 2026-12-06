@@ -16,6 +16,8 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import java.time.YearMonth;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -85,13 +87,27 @@ public class PaymentGatewayService {
    */
   public PostPaymentResponse processPayment(PostPaymentRequest paymentRequest,
       String idempotencyKey) {
+    return processPayment(paymentRequest, idempotencyKey, false);
+  }
+
+  /**
+   * Validates and atomically records a payment and its bank authorization task.
+   *
+   * @param paymentRequest the merchant payment request
+   * @param idempotencyKey the merchant key that makes request retries safe
+   * @param delayOutbox whether the console demo should defer processing by one minute
+   * @return the initial payment, or the payment previously created for this key
+   * @throws InvalidPaymentRequestException when the request fails business validation
+   */
+  public PostPaymentResponse processPayment(PostPaymentRequest paymentRequest,
+      String idempotencyKey, boolean delayOutbox) {
     return processPaymentTimer.record(() -> {
       CurrencyCode currency;
       try {
         currency = validateBusinessRules(paymentRequest);
         validateIdempotencyKey(idempotencyKey);
       } catch (InvalidPaymentRequestException ex) {
-        recordOutcome("rejected");
+        recordOutcome("validation-error");
         throw ex;
       }
 
@@ -102,9 +118,8 @@ public class PaymentGatewayService {
 
       PaymentEntity entity = createInitialPayment(paymentRequest, idempotencyKey);
       BankPaymentRequest bankRequest = bankSimulatorClient.toBankRequest(paymentRequest);
-      entity.setEncryptedCardNumber(outboxPayloadCipher.encrypt(paymentRequest.getCardNumber()));
       OutboxTask outboxTask = createOutboxTask(entity.getId(), bankRequest,
-          outboxPayloadCipher.encrypt(paymentRequest.getCvv()));
+          outboxPayloadCipher.encrypt(paymentRequest.getCvv()), delayOutbox);
       try {
         paymentsRepository.addWithOutbox(entity, outboxTask);
       } catch (DuplicateKeyException ex) {
@@ -123,15 +138,47 @@ public class PaymentGatewayService {
   }
 
   /**
+   * Persists a rejected payment when the card number alone fails its format constraints.
+   *
+   * @param paymentRequest the otherwise valid merchant payment request
+   * @param idempotencyKey the merchant key that makes request retries safe
+   * @return the rejected payment, or the payment already associated with this key
+   */
+  public PostPaymentResponse recordRejectedCardPayment(PostPaymentRequest paymentRequest,
+      String idempotencyKey) {
+    validateBusinessRules(paymentRequest);
+    validateIdempotencyKey(idempotencyKey);
+
+    var existing = paymentsRepository.getByIdempotencyKey(idempotencyKey);
+    if (existing.isPresent()) {
+      return paymentEntityMapper.toResponse(existing.get());
+    }
+
+    PaymentEntity rejected = createInitialPayment(paymentRequest, idempotencyKey,
+        PaymentStatus.REJECTED);
+    try {
+      paymentsRepository.add(rejected);
+    } catch (DuplicateKeyException ex) {
+      return paymentsRepository.getByIdempotencyKey(idempotencyKey)
+          .map(paymentEntityMapper::toResponse)
+          .orElseThrow(() -> ex);
+    }
+    recordOutcome("rejected");
+    LOG.info("Payment {} rejected because the card number format was invalid", rejected.getId());
+    return paymentEntityMapper.toResponse(rejected);
+  }
+
+  /**
    * Builds a durable bank request with separately encrypted card and CVV values.
    *
    * @param paymentId the associated payment identifier
    * @param bankRequest the request mapped to the bank's contract
    * @param encryptedCvv the encrypted card verification value
+   * @param delayOutbox whether the console demo should defer task availability
    * @return the outbox task ready for atomic persistence
    */
   private OutboxTask createOutboxTask(UUID paymentId, BankPaymentRequest bankRequest,
-      String encryptedCvv) {
+      String encryptedCvv, boolean delayOutbox) {
     OutboxTask task = new OutboxTask();
     task.setPaymentId(paymentId);
     task.setEncryptedCardNumber(outboxPayloadCipher.encrypt(bankRequest.getCardNumber()));
@@ -140,11 +187,13 @@ public class PaymentGatewayService {
     task.setCurrency(bankRequest.getCurrency());
     task.setAmount(bankRequest.getAmount());
     task.setAttempts(0);
+    LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+    task.setAvailableAt(delayOutbox ? now.plusMinutes(1) : now);
     return task;
   }
 
   /**
-   * Builds the initial payment state without retaining unmasked card data.
+   * Builds the accepted payment state with encrypted card data and a masked response value.
    *
    * @param paymentRequest the validated merchant request
    * @param idempotencyKey the unique merchant request key
@@ -152,15 +201,31 @@ public class PaymentGatewayService {
    */
   private PaymentEntity createInitialPayment(PostPaymentRequest paymentRequest,
       String idempotencyKey) {
+    return createInitialPayment(paymentRequest, idempotencyKey, PaymentStatus.INIT);
+  }
+
+  /**
+   * Creates a payment row with a masked card number and a chosen lifecycle state.
+   *
+   * @param paymentRequest the merchant payment request
+   * @param idempotencyKey the unique merchant request key
+   * @param status the initial payment state
+   * @return a payment entity ready for persistence
+   */
+  private PaymentEntity createInitialPayment(PostPaymentRequest paymentRequest,
+      String idempotencyKey, PaymentStatus status) {
     PaymentEntity entity = new PaymentEntity();
     entity.setId(UUID.randomUUID());
-    entity.setStatus(PaymentStatus.INIT.name());
-    entity.setCardNumberLastFour(extractLastFourDigits(paymentRequest.getCardNumber()));
+    entity.setStatus(status.name());
+    entity.setCardNumberLastFour(extractSafeLastFourDigits(paymentRequest.getCardNumber()));
     entity.setExpiryMonth(paymentRequest.getExpiryMonth());
     entity.setExpiryYear(paymentRequest.getExpiryYear());
     entity.setCurrency(paymentRequest.getCurrency());
     entity.setAmount(paymentRequest.getAmount());
     entity.setIdempotencyKey(idempotencyKey);
+    if (status != PaymentStatus.REJECTED) {
+      entity.setEncryptedCardNumber(outboxPayloadCipher.encrypt(paymentRequest.getCardNumber()));
+    }
     return entity;
   }
 
@@ -212,7 +277,11 @@ public class PaymentGatewayService {
    * @param cardNumber the full card number
    * @return the last four digits as an integer
    */
-  private int extractLastFourDigits(String cardNumber) {
+  private int extractSafeLastFourDigits(String cardNumber) {
+    if (cardNumber == null || cardNumber.length() < 4
+        || !cardNumber.substring(cardNumber.length() - 4).matches("\\d{4}")) {
+      return 0;
+    }
     return Integer.parseInt(cardNumber.substring(cardNumber.length() - 4));
   }
 

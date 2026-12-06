@@ -68,7 +68,11 @@ The contract is defined in `src/main/resources/openapi/payment-gateway.yaml` (so
 - `POST /payment` - validate + transactionally store a payment and outbox task. Requires `Idempotency-Key`; returns `201` with `Init`. A scheduled worker authorizes asynchronously and changes the status to `Authorized`/`Declined`.
 - `GET /payment/{id}` - retrieve a stored payment. Returns `200`, `400` for invalid UUID, `404` when not found.
 
-Invalid input returns `400` without persistence or bank traffic. Reusing an idempotency key returns its original payment. The worker starts polling 10 minutes after startup, then polls once per minute with up to 15 seconds of random jitter, retries bank failures, and reclaims tasks after their lease expires. Payment and outbox state updates are committed transactionally; full card number and CVV are encrypted at rest.
+Most invalid input returns `400` without persistence or bank traffic. When the card-number format alone is invalid, the gateway stores a `Rejected` payment and returns its ID/status with `400`; it creates no outbox task and stores no card number. Reusing an idempotency key returns its original payment. The worker starts polling one minute after startup, then polls once per minute with up to 15 seconds of random jitter, retries bank failures, and reclaims tasks after their lease expires. Payment and outbox state updates are committed transactionally; full card number and CVV are encrypted at rest.
+
+The Payment Console's **Delay outbox authorization for the demo** checkbox sends
+`X-Mock-Outbox-Delay: true`. That request returns `Init` without a synchronous bank call, and its
+outbox row becomes eligible one minute later for the regular scheduled worker.
 
 See [`docs/api-design.md`](docs/api-design.md) and [`docs/code-design.md`](docs/code-design.md) for the lifecycle, transaction, lease, and retry details.
 

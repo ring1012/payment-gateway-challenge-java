@@ -6,8 +6,8 @@ import java.util.UUID;
  * Persistence model for a payment row.
  *
  * <p>This type mirrors the {@code payments} table and is intentionally separate from the generated
- * merchant API model ({@code PostPaymentResponse}); the database stores the status enum name
- * ({@code AUTHORIZED}/{@code DECLINED}) as a plain string.
+ * merchant API model ({@code PostPaymentResponse}); the database stores the status enum name as a
+ * plain string.
  */
 public class PaymentEntity {
 

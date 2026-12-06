@@ -16,9 +16,8 @@ public interface OutboxMapper {
   /**
    * Creates the pending outbox task for a newly persisted payment.
    *
-   * @param paymentId the payment identifier
    * @param task the authorization request fields with encrypted card data
-   * @param now the initial availability and audit time
+   * @param now the task creation and audit time
    */
   void insert(@Param("task") OutboxTask task, @Param("now") LocalDateTime now);
 

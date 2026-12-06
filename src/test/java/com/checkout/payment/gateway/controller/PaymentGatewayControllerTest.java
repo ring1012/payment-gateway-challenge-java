@@ -225,24 +225,37 @@ class PaymentGatewayControllerTest {
    * @throws Exception when the request cannot be performed
    */
   @Test
-  void whenPaymentRequestIsInvalidThen400IsReturnedAndBankIsNotCalled() throws Exception {
+  void whenOnlyCardNumberIsInvalidThenRejectedPaymentIsStoredAndReturned() throws Exception {
+    String idempotencyKey = UUID.randomUUID().toString();
+    String invalidCardRequest = validRequestJson().replace(
+        "\"card_number\": \"2222405343248877\"", "\"card_number\": \"123\"");
+    MvcResult firstResponse = mvc.perform(MockMvcRequestBuilders.post("/payment")
+            .contentType(MediaType.APPLICATION_JSON)
+            .header("Idempotency-Key", idempotencyKey)
+            .content(invalidCardRequest))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.message").isNotEmpty())
+        .andExpect(jsonPath("$.id").isNotEmpty())
+        .andExpect(jsonPath("$.status").value("Rejected"))
+        .andReturn();
+    String firstId = objectMapper.readTree(firstResponse.getResponse().getContentAsString())
+        .get("id").asText();
+
     mvc.perform(MockMvcRequestBuilders.post("/payment")
             .contentType(MediaType.APPLICATION_JSON)
-            .header("Idempotency-Key", UUID.randomUUID().toString())
-            .content("""
-                {
-                  "card_number": "123",
-                  "expiry_month": 12,
-                  "expiry_year": 2030,
-                  "currency": "GBP",
-                  "amount": 100,
-                  "cvv": "123"
-                }
-                """))
+            .header("Idempotency-Key", idempotencyKey)
+            .content(invalidCardRequest))
         .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.message").isNotEmpty());
+        .andExpect(jsonPath("$.id").value(firstId))
+        .andExpect(jsonPath("$.status").value("Rejected"));
 
     verifyNoInteractions(bankSimulatorClient);
+    assertThat(jdbcTemplate.queryForObject(
+        "SELECT status FROM payments", String.class)).isEqualTo("REJECTED");
+    assertThat(jdbcTemplate.queryForObject(
+        "SELECT encrypted_card_number FROM payments", String.class)).isNull();
+    assertThat(jdbcTemplate.queryForObject(
+        "SELECT COUNT(*) FROM payment_outbox", Integer.class)).isZero();
     assertNotNull(meterRegistry.find("payment.api.requests")
         .tags("method", "POST", "path", "/payment", "status", "400", "outcome", "error")
         .counter());
@@ -252,6 +265,68 @@ class PaymentGatewayControllerTest {
     assertNotNull(duration);
     assertTrue(duration.takeSnapshot().histogramCounts().length > 0,
         "API latency must be published as a histogram for the p95 dashboard panel");
+  }
+
+  /**
+   * Verifies the console demo defers the bank call until the outbox worker claims the task.
+   *
+   * @throws Exception when a request cannot be performed
+   */
+  @Test
+  void whenDemoDelayHeaderIsSetThenOutboxCallsBankAfterItsDelay() throws Exception {
+    BankPaymentResponse bankResponse = new BankPaymentResponse();
+    bankResponse.setAuthorized(true);
+    bankResponse.setAuthorizationCode("authorization-code");
+    doReturn(bankResponse).when(bankSimulatorClient).authorize(any(BankPaymentRequest.class));
+    LocalDateTime beforeRequest = LocalDateTime.now(ZoneOffset.UTC);
+
+    MvcResult result = mvc.perform(MockMvcRequestBuilders.post("/payment")
+            .contentType(MediaType.APPLICATION_JSON)
+            .header("Idempotency-Key", UUID.randomUUID().toString())
+            .header("X-Mock-Outbox-Delay", "true")
+            .content(validRequestJson()))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.status").value("Init"))
+        .andReturn();
+
+    String id = objectMapper.readTree(result.getResponse().getContentAsString())
+        .get("id").asText();
+    LocalDateTime availableAt = jdbcTemplate.queryForObject(
+        "SELECT available_at FROM payment_outbox", LocalDateTime.class);
+    assertThat(availableAt).isAfter(beforeRequest.plusSeconds(55));
+    verify(bankSimulatorClient, never()).authorize(any(BankPaymentRequest.class));
+
+    jdbcTemplate.update("UPDATE payment_outbox SET available_at = ? WHERE payment_id = ?",
+        LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1), id);
+    paymentOutboxProcessor.poll();
+
+    verify(bankSimulatorClient).authorize(any(BankPaymentRequest.class));
+    mvc.perform(MockMvcRequestBuilders.get("/payment/" + id))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("Authorized"));
+  }
+
+  /**
+   * Verifies non-card validation failures remain unpersisted.
+   *
+   * @throws Exception when a request cannot be performed
+   */
+  @Test
+  void whenCvvIsInvalidThenNoPaymentIsStored() throws Exception {
+    String invalidCvv = validRequestJson().replace("\"cvv\": \"123\"", "\"cvv\": \"12\"");
+
+    mvc.perform(MockMvcRequestBuilders.post("/payment")
+            .contentType(MediaType.APPLICATION_JSON)
+            .header("Idempotency-Key", UUID.randomUUID().toString())
+            .content(invalidCvv))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.status").doesNotExist());
+
+    assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM payments", Integer.class))
+        .isZero();
+    assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM payment_outbox", Integer.class))
+        .isZero();
+    verifyNoInteractions(bankSimulatorClient);
   }
 
   /**

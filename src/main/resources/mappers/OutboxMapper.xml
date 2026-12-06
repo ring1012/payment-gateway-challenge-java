@@ -20,7 +20,7 @@
                                 updated_at)
     VALUES (#{task.paymentId,typeHandler=com.checkout.payment.gateway.typehandler.UuidTypeHandler},
             #{task.encryptedCardNumber}, #{task.encryptedCvv}, #{task.expiryDate},
-            #{task.currency}, #{task.amount}, 'PENDING', 0, #{now}, #{now}, #{now})
+            #{task.currency}, #{task.amount}, 'PENDING', 0, #{task.availableAt}, #{now}, #{now})
   </insert>
 
   <select id="findClaimable" resultMap="OutboxTaskResultMap">

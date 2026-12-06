@@ -56,7 +56,7 @@ class OpenApiSpecificationTest {
     assertThat(asMap(asMap(response.get("properties")).get("status")).get("$ref"))
         .isEqualTo("#/components/schemas/PaymentStatus");
     assertThat(asMap(schemas.get("PaymentStatus")).get("enum"))
-        .isEqualTo(List.of("Init", "Authorized", "Declined"));
+        .isEqualTo(List.of("Init", "Authorized", "Declined", "Rejected"));
   }
 
   /**

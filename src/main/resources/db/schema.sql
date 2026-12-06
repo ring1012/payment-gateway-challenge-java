@@ -7,10 +7,10 @@ CREATE TABLE IF NOT EXISTS payments (
     currency              VARCHAR(3)    NOT NULL,
     amount                INT           NOT NULL,
     idempotency_key       VARCHAR(128)  NOT NULL,
-    encrypted_card_number VARCHAR(256)  NOT NULL,
+    encrypted_card_number VARCHAR(256)  NULL,
     PRIMARY KEY (id),
     CONSTRAINT uq_payments_idempotency_key UNIQUE (idempotency_key),
-    CONSTRAINT ck_payments_status CHECK (status IN ('INIT', 'AUTHORIZED', 'DECLINED'))
+    CONSTRAINT ck_payments_status CHECK (status IN ('INIT', 'AUTHORIZED', 'DECLINED', 'REJECTED'))
 );
 
 CREATE TABLE IF NOT EXISTS payment_outbox (

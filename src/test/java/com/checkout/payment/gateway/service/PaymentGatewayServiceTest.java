@@ -23,6 +23,8 @@ import com.checkout.payment.gateway.repository.OutboxTask;
 import com.checkout.payment.gateway.repository.PaymentsRepository;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.YearMonth;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -79,6 +81,44 @@ class PaymentGatewayServiceTest {
         .isEqualTo(1.0);
     verify(paymentsRepository).addWithOutbox(any(PaymentEntity.class), any(OutboxTask.class));
     verify(bankSimulatorClient, never()).authorize(any(BankPaymentRequest.class));
+  }
+
+  /**
+   * Verifies an invalid card-number format is stored as a rejected payment without an outbox.
+   */
+  @Test
+  void recordRejectedCardPayment_persistsRejectedStatusWithoutSensitiveCardData() {
+    PostPaymentRequest request = validRequest();
+    request.setCardNumber("123");
+
+    PostPaymentResponse payment =
+        paymentGatewayService.recordRejectedCardPayment(request, "rejected-key");
+
+    assertThat(payment.getId()).isNotNull();
+    assertThat(payment.getStatus()).isEqualTo(PaymentStatus.REJECTED);
+    assertThat(payment.getCardNumberLastFour()).isZero();
+    ArgumentCaptor<PaymentEntity> captor = ArgumentCaptor.forClass(PaymentEntity.class);
+    verify(paymentsRepository).add(captor.capture());
+    assertThat(captor.getValue().getStatus()).isEqualTo("REJECTED");
+    assertThat(captor.getValue().getEncryptedCardNumber()).isNull();
+    verifyNoInteractions(bankSimulatorClient, outboxPayloadCipher);
+  }
+
+  /**
+   * Verifies the console demo flag makes the task eligible after a one-minute delay.
+   */
+  @Test
+  void processPayment_whenDemoDelayIsRequested_defersTheOutboxTask() {
+    stubBankRequestEncryption();
+    LocalDateTime beforeRequest = LocalDateTime.now(ZoneOffset.UTC);
+
+    paymentGatewayService.processPayment(validRequest(), "delayed-key", true);
+
+    ArgumentCaptor<OutboxTask> taskCaptor = ArgumentCaptor.forClass(OutboxTask.class);
+    verify(paymentsRepository).addWithOutbox(any(PaymentEntity.class), taskCaptor.capture());
+    assertThat(taskCaptor.getValue().getAvailableAt())
+        .isAfter(beforeRequest.plusSeconds(55))
+        .isBefore(beforeRequest.plusSeconds(65));
   }
 
   /**

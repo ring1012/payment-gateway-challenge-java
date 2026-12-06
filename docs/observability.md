@@ -44,7 +44,8 @@ Tags: `method` (`POST`/`GET`), `path` (`/payment`, `/payment/{id}`), `status` (`
   - `init` - payment and outbox row were durably created
   - `authorized` - bank approved the payment
   - `declined` - bank declined the payment
-  - `rejected` - request failed business validation (not sent to bank)
+  - `validation-error` - a non-card validation rule failed; no payment was stored
+  - `rejected` - a malformed card number was recorded as a `REJECTED` payment (not sent to bank)
   - `bank-error` - an outbox attempt failed and was scheduled for retry
 
 ## Logs

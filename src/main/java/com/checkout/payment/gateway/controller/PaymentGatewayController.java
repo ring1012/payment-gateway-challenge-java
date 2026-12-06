@@ -45,6 +45,7 @@ public class PaymentGatewayController {
   private static final String INVALID_PAYMENT_ID = "Invalid payment id";
   private static final String PAYMENT_NOT_FOUND = "Page not found";
   private static final String INTERNAL_SERVER_ERROR = "Internal server error";
+  private static final String CARD_NUMBER_FIELD = "cardNumber";
 
   private final PaymentGatewayService paymentGatewayService;
   private final Validator validator;
@@ -70,11 +71,13 @@ public class PaymentGatewayController {
    *
    * @param body the raw merchant request body
    * @param idempotencyKey the merchant key for safe request retries
+   * @param mockOutboxDelay whether the console demo should delay outbox availability
    * @return the initial payment with HTTP 201, or an error response
    */
   @PostMapping("/payment")
   public ResponseEntity<Object> processPayment(@RequestBody(required = false) String body,
-      @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey) {
+      @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
+      @RequestHeader(name = "X-Mock-Outbox-Delay", required = false) String mockOutboxDelay) {
     PostPaymentRequest paymentRequest;
     try {
       paymentRequest = objectMapper.readValue(body, PostPaymentRequest.class);
@@ -90,18 +93,51 @@ public class PaymentGatewayController {
 
     ResponseEntity<Object> validationError = validate(paymentRequest);
     if (validationError != null) {
+      if (hasOnlyCardNumberViolations(paymentRequest)) {
+        return persistRejectedCardPayment(paymentRequest, idempotencyKey, validationError);
+      }
       return validationError;
     }
 
     try {
       PostPaymentResponse payment =
-          paymentGatewayService.processPayment(paymentRequest, idempotencyKey);
+          paymentGatewayService.processPayment(paymentRequest, idempotencyKey,
+              "true".equalsIgnoreCase(mockOutboxDelay));
       return ResponseEntity.status(HttpStatus.CREATED).body(payment);
     } catch (InvalidPaymentRequestException ex) {
       LOG.debug("Invalid payment request: {}", ex.getMessage());
       return error(HttpStatus.BAD_REQUEST, ex.getMessage());
     } catch (Exception ex) {
       LOG.error("Unexpected payment processing failure", ex);
+      return error(HttpStatus.INTERNAL_SERVER_ERROR, INTERNAL_SERVER_ERROR);
+    }
+  }
+
+  /**
+   * Stores an otherwise valid request with a malformed card number and returns its rejected state.
+   *
+   * @param paymentRequest the merchant request with an invalid card-number format
+   * @param idempotencyKey the merchant key for safe retries
+   * @param validationError the formatted card-number validation response
+   * @return the rejected payment as a 400 response, or the pre-existing idempotent payment
+   */
+  private ResponseEntity<Object> persistRejectedCardPayment(PostPaymentRequest paymentRequest,
+      String idempotencyKey, ResponseEntity<Object> validationError) {
+    try {
+      PostPaymentResponse payment =
+          paymentGatewayService.recordRejectedCardPayment(paymentRequest, idempotencyKey);
+      if (payment.getStatus() != com.checkout.payment.gateway.model.PaymentStatus.REJECTED) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(payment);
+      }
+      ErrorResponse response = new ErrorResponse(
+          ((ErrorResponse) validationError.getBody()).getMessage());
+      response.setId(payment.getId());
+      response.setStatus(payment.getStatus());
+      return ResponseEntity.badRequest().body(response);
+    } catch (InvalidPaymentRequestException ex) {
+      return error(HttpStatus.BAD_REQUEST, ex.getMessage());
+    } catch (Exception ex) {
+      LOG.error("Unable to persist rejected payment", ex);
       return error(HttpStatus.INTERNAL_SERVER_ERROR, INTERNAL_SERVER_ERROR);
     }
   }
@@ -151,6 +187,19 @@ public class PaymentGatewayController {
         .orElse("Invalid payment request");
     LOG.debug("Invalid payment request: {}", message);
     return error(HttpStatus.BAD_REQUEST, message);
+  }
+
+  /**
+   * Identifies card-number-only bean validation failures eligible for a rejected payment record.
+   *
+   * @param paymentRequest the parsed merchant request
+   * @return true when every validation violation is on the card-number field
+   */
+  private boolean hasOnlyCardNumberViolations(PostPaymentRequest paymentRequest) {
+    Set<ConstraintViolation<PostPaymentRequest>> violations = validator.validate(paymentRequest);
+    return !violations.isEmpty() && violations.stream()
+        .allMatch(violation -> CARD_NUMBER_FIELD.equals(
+            violation.getPropertyPath().toString()));
   }
 
   /**
