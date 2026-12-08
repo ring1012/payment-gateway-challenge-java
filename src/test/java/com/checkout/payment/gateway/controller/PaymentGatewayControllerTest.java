@@ -267,17 +267,16 @@ class PaymentGatewayControllerTest {
   }
 
   /**
-   * Verifies the console demo defers the bank call until the outbox worker claims the task.
+   * Verifies the console demo skips the immediate bank call and leaves processing to the worker.
    *
    * @throws Exception when a request cannot be performed
    */
   @Test
-  void whenDemoDelayHeaderIsSetThenOutboxCallsBankAfterItsDelay() throws Exception {
+  void whenDemoDelayHeaderIsSetThenOutboxCallsBankOnWorkerPoll() throws Exception {
     BankPaymentResponse bankResponse = new BankPaymentResponse();
     bankResponse.setAuthorized(true);
     bankResponse.setAuthorizationCode("authorization-code");
     doReturn(bankResponse).when(bankSimulatorClient).authorize(any(BankPaymentRequest.class));
-    LocalDateTime beforeRequest = LocalDateTime.now(ZoneOffset.UTC);
 
     MvcResult result = mvc.perform(MockMvcRequestBuilders.post("/payment")
             .contentType(MediaType.APPLICATION_JSON)
@@ -290,13 +289,10 @@ class PaymentGatewayControllerTest {
 
     String id = objectMapper.readTree(result.getResponse().getContentAsString())
         .get("id").asText();
-    LocalDateTime availableAt = jdbcTemplate.queryForObject(
-        "SELECT available_at FROM payment_outbox", LocalDateTime.class);
-    assertThat(availableAt).isAfter(beforeRequest.plusSeconds(55));
+    assertThat(jdbcTemplate.queryForObject("SELECT status FROM payment_outbox", String.class))
+        .isEqualTo("PENDING");
     verify(bankSimulatorClient, never()).authorize(any(BankPaymentRequest.class));
 
-    jdbcTemplate.update("UPDATE payment_outbox SET available_at = ? WHERE payment_id = ?",
-        LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1), id);
     paymentOutboxProcessor.poll();
 
     verify(bankSimulatorClient).authorize(any(BankPaymentRequest.class));

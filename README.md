@@ -72,7 +72,7 @@ Most invalid input returns `400` without persistence or bank traffic. When the c
 
 The Payment Console's **Delay outbox authorization for the demo** checkbox sends
 `X-Mock-Outbox-Delay: true`. That request returns `Init` without a synchronous bank call, and its
-outbox row becomes eligible one minute later for the regular scheduled worker.
+outbox row is left for the regular scheduled worker to authorize on a later poll.
 
 See [`docs/api-design.md`](docs/api-design.md) and [`docs/code-design.md`](docs/code-design.md) for the lifecycle, transaction, lease, and retry details.
 

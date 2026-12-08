@@ -37,8 +37,8 @@ paths:
         contains `Authorized` or `Declined`. When the bank cannot be reached, the
         payment remains `Init` and the scheduled worker retries.
 
-        With `X-Mock-Outbox-Delay: true`, the bank call is skipped, the response
-        is `Init`, and the scheduled worker authorizes the task one minute later.
+        With `X-Mock-Outbox-Delay: true`, the bank call is skipped and the response
+        is `Init`; the scheduled worker authorizes the task on a later poll.
         Repeating the request with the same `Idempotency-Key` returns the original
         payment without creating another task. Invalid card-number format is
         recorded as a `Rejected` payment and its `400` response includes the
@@ -61,7 +61,7 @@ paths:
           description: |
             Payment-console demo switch. When `true`, skip the immediate bank
             call, return `Init`, and let the scheduled worker authorize the task
-            one minute later.
+            on a later poll.
           schema:
             type: string
             enum: ["true"]

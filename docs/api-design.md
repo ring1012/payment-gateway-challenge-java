@@ -24,7 +24,7 @@
 - **Idempotency** is required through the `Idempotency-Key` header (1–128 characters). The key is unique in the database; a repeat returns the original payment and does not create another outbox task.
 - **Authorization**: a normal POST stores the payment and outbox task, immediately claims the task, calls the bank, and returns `Authorized` or `Declined`. The payment and outbox are updated in one transaction. When the bank is unavailable, POST returns `Init` and the scheduled worker retries.
 - **Outbox processing**: the normal POST path uses the same claim/complete operations as the scheduled worker; polling starts one minute after application startup and repeats every minute, with up to 15 seconds of random delay before each query to reduce multi-pod CAS contention. Payment/outbox creation and final payment/outbox updates are transactional.
-- **Console demo**: `X-Mock-Outbox-Delay: true` skips the immediate bank call and defers the outbox task by one minute. POST returns `Init`; the regular worker later calls the bank.
+- **Console demo**: `X-Mock-Outbox-Delay: true` skips the immediate bank call and leaves the outbox task for the scheduled worker. POST returns `Init`; the regular worker later calls the bank.
 - **Validation** is layered:
   - schema/bean validation for shape/format (OpenAPI-generated constraints, run by the controller's `Validator`)
   - business validation for rules not well expressed by schema (expiry in past, ISO 4217 currency)

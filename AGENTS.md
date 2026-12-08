@@ -104,7 +104,7 @@ expiry_month, expiry_year, currency, amount, idempotency_key, encrypted_card_num
 - `idempotency_key` is unique and comes from the required `Idempotency-Key` header.
 - The database stores enum names `INIT` / `AUTHORIZED` / `DECLINED` / `REJECTED`; responses return `Init` / `Authorized` / `Declined` / `Rejected`.
 - The `payment_outbox` row is written atomically with the payment; it stores separately AES-GCM-encrypted card number and CVV plus expiry, currency, and amount. The database must support transactions (PostgreSQL in dev/production; H2 in tests).
-- The scheduled worker starts one minute after startup, then runs once per minute, waiting a random 0–15 seconds before each database poll to reduce simultaneous CAS attempts across pods. `X-Mock-Outbox-Delay: true` makes a demo task eligible one minute after creation.
+- The scheduled worker starts one minute after startup, then runs once per minute, waiting a random 0–15 seconds before each database poll to reduce simultaneous CAS attempts across pods. `X-Mock-Outbox-Delay: true` skips the immediate bank call and leaves the task for the scheduled worker to authorize on a later poll.
 - A successful bank response updates the payment and outbox in one transaction; completion clears the outbox's encrypted card number and CVV.
 - The full card number and CVV must never be persisted or logged in plaintext. Production must provide a stable Base64-encoded 32-byte `PAYMENT_OUTBOX_ENCRYPTION_KEY` to recover pending encrypted payloads.
 - `card_number_last_four` is an `int` (following the skeleton); do not change the contract or table structure for this.

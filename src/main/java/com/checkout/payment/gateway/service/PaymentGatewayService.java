@@ -116,7 +116,7 @@ public class PaymentGatewayService {
       BankPaymentRequest bankRequest = bankSimulatorClient.toBankRequest(paymentRequest);
       boolean delayed = isDemoDelayRequested();
       OutboxTask outboxTask = createOutboxTask(entity.getId(), bankRequest,
-          outboxPayloadCipher.encrypt(paymentRequest.getCvv()), delayed);
+          outboxPayloadCipher.encrypt(paymentRequest.getCvv()));
       try {
         paymentsRepository.addWithOutbox(entity, outboxTask);
       } catch (DuplicateKeyException ex) {
@@ -178,11 +178,10 @@ public class PaymentGatewayService {
    * @param paymentId the associated payment identifier
    * @param bankRequest the request mapped to the bank's contract
    * @param encryptedCvv the encrypted card verification value
-   * @param delayed whether the demo header asked to defer processing
    * @return the outbox task ready for atomic persistence
    */
   private OutboxTask createOutboxTask(UUID paymentId, BankPaymentRequest bankRequest,
-      String encryptedCvv, boolean delayed) {
+      String encryptedCvv) {
     OutboxTask task = new OutboxTask();
     task.setPaymentId(paymentId);
     task.setEncryptedCardNumber(outboxPayloadCipher.encrypt(bankRequest.getCardNumber()));
@@ -191,16 +190,15 @@ public class PaymentGatewayService {
     task.setCurrency(bankRequest.getCurrency());
     task.setAmount(bankRequest.getAmount());
     task.setAttempts(0);
-    LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-    task.setAvailableAt(delayed ? now.plusMinutes(1) : now);
+    task.setAvailableAt(LocalDateTime.now(ZoneOffset.UTC));
     return task;
   }
 
   /**
    * Detects the console demo header that simulates a delayed bank call.
    *
-   * <p>When present, the payment and outbox are still committed together, but the worker cannot
-   * claim the task until one minute has elapsed, so the caller only ever sees the initial state.
+   * <p>When present, the payment and outbox are still committed together, but the immediate bank
+   * call is skipped so the response stays {@code Init} until the scheduled worker processes it.
    *
    * @return true when the current merchant request asks for the demo delay
    */
