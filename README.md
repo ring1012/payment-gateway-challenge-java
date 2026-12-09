@@ -76,6 +76,161 @@ outbox row is left for the regular scheduled worker to authorize on a later poll
 
 See [`docs/api-design.md`](docs/api-design.md) and [`docs/code-design.md`](docs/code-design.md) for the lifecycle, transaction, lease, and retry details.
 
+## Payment lifecycle and stored state
+
+Every accepted `POST /payment` writes two rows in a single database transaction: the payment and an
+encrypted outbox task. The payment row never stores the card number in plaintext; the outbox holds
+the encrypted card number, encrypted CVV, and the bank request fields until authorization finishes.
+
+`payments.status` is `INIT`, `AUTHORIZED`, `DECLINED`, or `REJECTED`.
+`payment_outbox.status` is `PENDING`, `PROCESSING`, or `COMPLETED`.
+Defaults: 30-second lease, 5-second initial retry delay capped at 5 minutes, and a worker that
+starts polling one minute after startup, then polls every minute with 0-15 seconds of random jitter.
+
+### Rows written for an accepted payment
+
+| Table | Column | Value in insert transaction T1 | Value after completion transaction T2 |
+| --- | --- | --- | --- |
+| `payments` | `id` | generated UUID `P` | unchanged |
+| `payments` | `status` | `INIT` | `AUTHORIZED` or `DECLINED` |
+| `payments` | `card_number_last_four` | last 4 digits | unchanged |
+| `payments` | `expiry_month`, `expiry_year`, `currency`, `amount` | from the request | unchanged |
+| `payments` | `idempotency_key` | unique `Idempotency-Key` value | unchanged |
+| `payments` | `encrypted_card_number` | AES-GCM encrypted PAN | retained |
+| `payment_outbox` | `payment_id` | `P` (FK to `payments.id`) | unchanged |
+| `payment_outbox` | `encrypted_card_number`, `encrypted_cvv` | separately AES-GCM encrypted PAN and CVV | cleared to `''` |
+| `payment_outbox` | `expiry_date`, `currency`, `amount` | bank request fields | unchanged |
+| `payment_outbox` | `status` | `PENDING` | `COMPLETED` |
+| `payment_outbox` | `attempts` | `0` | number of claims |
+| `payment_outbox` | `available_at` | now | unchanged after completion |
+| `payment_outbox` | `lease_until`, `lease_token` | `NULL` | `NULL` |
+| `payment_outbox` | `created_at`, `updated_at` | now | `updated_at` set by each state change |
+
+Invalid requests other than a card-number format failure write nothing. When only the card-number
+format is invalid, the gateway writes a single `payments` row with `REJECTED`, no
+`encrypted_card_number`, and no outbox row.
+
+### Case 1 - bank reachable: authorization completes inside the POST
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant M as Merchant
+    participant G as Gateway
+    participant DB as PostgreSQL
+    participant B as Bank simulator
+
+    M->>G: POST /payment with Idempotency-Key K
+    Note over G,DB: T1 - both inserts in one transaction
+    G->>DB: INSERT payments P (status=INIT, last4=4242, encrypted_card_number)
+    G->>DB: INSERT payment_outbox (status=PENDING, attempts=0, lease_until=NULL)
+    G->>DB: CAS claim P (status=PROCESSING, lease_token=L1, lease_until=now+30s, attempts=1)
+    DB-->>G: 1 row claimed
+    G->>B: POST /payments with decrypted card data
+    B-->>G: authorized true or false
+    Note over G,DB: T2 - outbox and payment updated in one transaction
+    G->>DB: UPDATE payment_outbox SET status=COMPLETED, encrypted values cleared, lease cleared WHERE lease_token=L1
+    G->>DB: UPDATE payments SET status=AUTHORIZED or DECLINED WHERE id=P AND status=INIT
+    G-->>M: 201 Created with status Authorized or Declined
+```
+
+### Case 2 - bank unavailable or process lost: INIT stays until a later poll
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant M as Merchant
+    participant G as Gateway
+    participant DB as PostgreSQL
+    participant B as Bank simulator
+    participant W as Scheduled worker
+
+    M->>G: POST /payment (optionally X-Mock-Outbox-Delay: true)
+    Note over G,DB: T1 - payments INIT and payment_outbox PENDING commit atomically
+    alt immediate call attempted
+        G->>DB: CAS claim P (status=PROCESSING, lease_token=L1, lease_until=now+30s, attempts=1)
+        G->>B: POST /payments
+        B-->>G: timeout or non-2xx
+        G->>DB: reschedule WHERE lease_token=L1 (status=PENDING, available_at=now+5s)
+        Note over DB: payments.status stays INIT and attempts stays 1
+    else delay header set or process died after T1
+        Note over DB: outbox stays PENDING (due now) or PROCESSING with a lease
+    end
+    G-->>M: 201 Created with status Init, or no response if the process died
+    opt merchant retries the same request
+        M->>G: POST /payment with the same Idempotency-Key K
+        G->>DB: SELECT payments by idempotency_key
+        G-->>M: existing payment returned, no second outbox row
+    end
+    Note over W: first poll 60s after startup, then every 60s plus 0-15s jitter
+    W->>DB: findClaimable (PENDING due OR PROCESSING with lease_until at or before now)
+    W->>DB: CAS claim P (status=PROCESSING, new lease_token, attempts=attempts+1)
+    alt bank available now
+        W->>DB: T2 complete (outbox COMPLETED with secrets cleared, payments AUTHORIZED or DECLINED)
+    else still unavailable
+        W->>DB: reschedule (status=PENDING, available_at=now+min(300s, 5s*2^attempts))
+    end
+```
+
+### Case 3 - lease expires while the bank hangs: workers compete, one completion wins
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as Worker A
+    participant DB as PostgreSQL
+    participant B as Bank simulator
+    participant W as Worker B
+
+    A->>DB: CAS claim P (status=PROCESSING, lease_token=L1, lease_until=T+30s, attempts=n)
+    A->>B: POST /payments (bank hangs)
+    Note over DB: lease_until passes while A is still waiting for the bank
+    W->>DB: poll sees PROCESSING with lease_until at or before now
+    W->>DB: CAS claim P (lease_token=L2, lease_until=now+30s, attempts=n+1)
+    DB-->>W: 1 row claimed, A no longer owns the task
+    par at-least-once bank delivery
+        A->>B: POST /payments
+        W->>B: POST /payments
+    end
+    B-->>A: response
+    B-->>W: response
+    A->>DB: complete WHERE lease_token=L1
+    DB-->>A: 0 rows, stale result discarded
+    alt bank available
+        W->>DB: T2 complete WHERE lease_token=L2
+        Note over DB: outbox COMPLETED with secrets cleared, payments AUTHORIZED or DECLINED
+    else bank still unavailable
+        W->>DB: reschedule WHERE lease_token=L2 (status=PENDING, backoff up to 300s)
+        Note over DB: the next poll repeats the same claim and lease cycle
+    end
+```
+
+### State machines
+
+```mermaid
+stateDiagram-v2
+    [*] --> INIT: valid request with outbox
+    INIT --> AUTHORIZED: bank authorized
+    INIT --> DECLINED: bank declined
+    [*] --> REJECTED: invalid card format only
+    note right of REJECTED: no outbox row and no encrypted card number
+```
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING: inserted with the payment
+    PENDING --> PROCESSING: CAS claim, attempts incremented
+    PROCESSING --> PENDING: bank failure, lease cleared, backoff set
+    PROCESSING --> PROCESSING: lease expired, another worker claims
+    PROCESSING --> COMPLETED: completion updates payment and clears secrets
+```
+
+Because the bank call is not part of the database transaction, a process can die after the bank
+accepted the request but before completion commits. The lease then expires and another worker
+reclaims the task, so the bank may receive the same authorization request more than once. Any
+late complete or reschedule from the previous owner matches zero rows because its lease token no
+longer matches; only the current lease owner can move the payment to its final status.
+
 ## Local development
 
 `application.properties` sets `spring.profiles.default=dev`, so a normal local start uses
